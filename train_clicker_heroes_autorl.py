@@ -462,6 +462,7 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
                 "CnnPolicy",
                 env,
                 learning_rate=lr,
+                buffer_size=10000,
                 batch_size=batch_size,
                 policy_kwargs=policy_kwargs,
                 verbose=0,
