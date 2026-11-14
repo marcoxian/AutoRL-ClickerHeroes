@@ -16,6 +16,7 @@ Uso:
 """
 
 import os
+import traceback
 import sys
 if hasattr(sys.stdout, "reconfigure"):
     try:
@@ -387,9 +388,12 @@ def train_single_agent(
         print(f"💡 Para reanudar el entrenamiento en cualquier momento, ejecuta con el flag: --resume")
     except Exception as e:
         print(f"\n⚠️ Entrenamiento interrumpido por excepción: {e}")
-        os.makedirs(os.path.dirname(save_path) if os.path.dirname(save_path) else "models", exist_ok=True)
-        model.save(save_path)
-        model.save(latest_no_ext)
+        traceback.print_exc()
+        # No se toca 'latest': podría sobrescribir el último modelo bueno con uno roto.
+        os.makedirs("models", exist_ok=True)
+        error_file = os.path.join("models", "clicker_heroes_error_save")
+        model.save(error_file)
+        print(f"💾 Modelo guardado aparte en: {error_file}.zip (latest NO se ha modificado)")
     finally:
         env.close()
 
