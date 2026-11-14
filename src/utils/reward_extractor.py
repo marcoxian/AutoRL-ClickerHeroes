@@ -15,7 +15,7 @@ class RewardExtractor:
 
     def __init__(
         self,
-        hp_bar_roi: Tuple[float, float, float, float] = (0.83, 0.68, 0.88, 0.88),
+        hp_bar_roi: Tuple[float, float, float, float] = (0.835, 0.68, 0.885, 0.82),
         damage_multiplier: float = 10.0,
         kill_bonus: float = 5.0,
         step_penalty: float = 0.01,
@@ -57,7 +57,8 @@ class RewardExtractor:
 
         h, w = frame_rgb.shape[0], frame_rgb.shape[1]
         # ROI calibrada de la barra de vida del enemigo
-        y1, x1, y2, x2 = int(0.835 * h), int(0.68 * w), int(0.885 * h), int(0.82 * w)
+        y_min, x_min, y_max, x_max = self.hp_bar_roi
+        y1, x1, y2, x2 = int(y_min * h), int(x_min * w), int(y_max * h), int(x_max * w)
 
         roi = frame_rgb[y1:y2, x1:x2]
         if roi.size == 0:
