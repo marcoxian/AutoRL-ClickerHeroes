@@ -114,6 +114,7 @@ class TrialProgressCallback(BaseCallback):
         delta = self.num_timesteps - self.last_step
         if delta > 0:
             self.last_step = self.num_timesteps
+            current_zone, max_zone = 1, 1
             try:
                 venv = self.training_env
                 while hasattr(venv, "venv"):
