@@ -129,3 +129,66 @@ def find_game_window(
     print(f"Ubicacion: (X={region['left']}, Y={region['top']}), Tamano: {region['width']}x{region['height']} px")
 
     return region
+
+
+# --- Comprobación de la ventana activa (A1) ---
+
+GAME_TITLE_TERMS = ("clicker heroes",)
+
+
+def _foreground_process_name(hwnd) -> str:
+    """Nombre del ejecutable dueño de la ventana (minúsculas), o '' si no se puede leer."""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return ""
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not handle:
+        return ""
+    try:
+        size = wintypes.DWORD(260)
+        buff = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buff, ctypes.byref(size)):
+            return buff.value.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return ""
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def get_foreground_game_rect() -> Optional[Dict[str, int]]:
+    """
+    Si la ventana activa es Clicker Heroes (por título o por nombre del proceso), devuelve su
+    rectángulo {'top', 'left', 'width', 'height'}. Si es otra ventana, devuelve None.
+    Fuera de Windows no se puede comprobar y devuelve {} (se da por buena).
+    """
+    if sys.platform != "win32":
+        return {}
+
+    user32 = ctypes.windll.user32
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+
+    length = user32.GetWindowTextLengthW(hwnd)
+    buff = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buff, length + 1)
+    title = buff.value.lower()
+
+    is_game = any(term in title for term in GAME_TITLE_TERMS)
+    if not is_game:
+        proc = _foreground_process_name(hwnd)
+        is_game = any(term in proc for term in GAME_TITLE_TERMS)
+    if not is_game:
+        return None
+
+    rect = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return {
+        "top": int(rect.top),
+        "left": int(rect.left),
+        "width": int(rect.right - rect.left),
+        "height": int(rect.bottom - rect.top),
+    }

@@ -10,6 +10,7 @@ import pydirectinput
 
 from src.utils.safety import global_emergency_listener, EmergencyStopException
 from src.utils.smart_vision import SmartVisionController
+from src.utils.window_finder import get_foreground_game_rect
 
 # Configure pydirectinput defaults
 pydirectinput.FAILSAFE = True
@@ -84,6 +85,42 @@ class InputController:
         self.mock_mode = mock_mode
         self.smart_vision = SmartVisionController()
 
+    def ensure_game_window(self) -> None:
+        """
+        A1: antes de cada clic, scroll o tecla, comprueba que Clicker Heroes es la ventana activa.
+        Si no lo es, espera (pausa) hasta que vuelva a estar delante; ESC sigue parando.
+        Si la ventana se movió o cambió de tamaño, actualiza la región en el mismo diccionario
+        (lo comparte la captura de pantalla, así que ambas siguen alineadas).
+        """
+        if self.mock_mode:
+            return
+        warned = False
+        while True:
+            global_emergency_listener.raise_if_stopped()
+            rect = get_foreground_game_rect()
+            if rect is not None:
+                break
+            if not warned:
+                print("\n⏸️ [VENTANA] Clicker Heroes no es la ventana activa. En pausa hasta que vuelva delante (ESC para parar).")
+                warned = True
+                # Soltar teclas que una macro pudo dejar pulsadas ('q' de la mejora, Ctrl del pegado)
+                for key in ("q", "ctrl"):
+                    try:
+                        pydirectinput.keyUp(key)
+                    except Exception:
+                        pass
+            time.sleep(0.5)
+        if warned:
+            print("▶️ [VENTANA] Clicker Heroes vuelve a estar delante. Reanudando.")
+        if rect and any(self.region.get(k) != rect[k] for k in ("top", "left", "width", "height")):
+            print(f"↔️ [VENTANA] La ventana del juego se movió o cambió de tamaño: {self.region} -> {rect}")
+            self.region.update(rect)
+
+    def _press(self, key: str) -> None:
+        """Pulsa una tecla solo si el juego es la ventana activa."""
+        self.ensure_game_window()
+        pydirectinput.press(key)
+
 
 
 
@@ -114,6 +151,8 @@ class InputController:
             try:
                 for _ in range(clicks):
                     global_emergency_listener.raise_if_stopped()
+                    self.ensure_game_window()
+                    abs_x, abs_y = self.relative_to_absolute(x_rel, y_rel)  # por si la ventana se movió
                     # Mover el ratón primero y hacer una pausa de 2 frames (60ms) evita clics "fantasma" que solo hacen hover
                     pydirectinput.moveTo(abs_x, abs_y)
                     time.sleep(0.06)
@@ -123,6 +162,7 @@ class InputController:
                     time.sleep(0.05)
                 
                 if hide_tooltip:
+                    self.ensure_game_window()
                     safe_x, safe_y = self.relative_to_absolute(0.9, 0.1) # Zona segura sin tooltips
                     pydirectinput.moveTo(safe_x, safe_y)
 
@@ -150,6 +190,8 @@ class InputController:
 
         if not self.mock_mode:
             try:
+                self.ensure_game_window()
+                abs_x, abs_y = self.relative_to_absolute(x_rel, y_rel)  # por si la ventana se movió
                 pydirectinput.moveTo(abs_x, abs_y)
                 time.sleep(0.05) # Pequeña pausa para asegurar que el foco del ratón está en el panel
                 
@@ -229,6 +271,7 @@ class InputController:
             time.sleep(0.2)
 
             # 4. Pegar texto (Ctrl + V)
+            self.ensure_game_window()
             pydirectinput.keyDown('ctrl')
             try:
                 time.sleep(0.05)
@@ -282,7 +325,7 @@ class InputController:
             # Modo Progreso: Pulsamos simplemente la tecla 'a'
             if not self.mock_mode:
                 try:
-                    pydirectinput.press('a')
+                    self._press('a')
                     time.sleep(0.1)
                 except Exception as e:
                     _stop_if_failsafe(e)
@@ -296,7 +339,7 @@ class InputController:
             if not self.mock_mode:
                 try:
                     for k in ('1', '2', '3', '4', '5', '6', '7', '8', '9'):
-                        pydirectinput.press(k)
+                        self._press(k)
                 except Exception as e:
                     _stop_if_failsafe(e)
 
@@ -326,6 +369,7 @@ class InputController:
             def _click_with_q(x_r, y_r):
                 if not self.mock_mode:
                     try:
+                        self.ensure_game_window()
                         pydirectinput.keyDown('q')
                         time.sleep(0.05)
                         return self.click(x_r, y_r, clicks=1, hide_tooltip=True)
