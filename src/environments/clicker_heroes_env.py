@@ -407,12 +407,6 @@ class ClickerHeroesEnv(gym.Env):
                     self.last_event_msg = msg
                 else:
                     self.last_event_msg = f"⚠️ [CLIC IGNORADO] El precio no cambió (diff={changed_pixels}), clic no registrado."
-                    # [DEBUG] Guardar las imágenes para analizar por qué ha fallado
-                    import os
-                    debug_dir = r"C:\Users\marco\.gemini\antigravity-ide\brain\17f0ffef-b2cd-471d-8ad6-582303ff5e88\scratch"
-                    if os.path.exists(debug_dir):
-                        cv2.imwrite(os.path.join(debug_dir, "debug_roi_before.png"), roi_before)
-                        cv2.imwrite(os.path.join(debug_dir, "debug_roi_after.png"), roi_after)
 
         # B) Verificar compra de habilidad de héroe: Tick verde ✔ nuevo
         if actual_action_executed == InputController.ACTION_SMART_HERO_SKILLS:
