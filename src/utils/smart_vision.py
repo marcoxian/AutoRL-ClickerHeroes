@@ -439,6 +439,37 @@ class SmartVisionController:
 
         return None
 
+    def read_zone_number_alt(self, frame_rgb: np.ndarray) -> Optional[int]:
+        """
+        M4: segunda lectura de la zona con OTRO tratamiento de imagen (x3 y blanco/negro con Otsu),
+        para confirmar saltos raros. Un OCR sobre la misma imagen repite el mismo error; con otro
+        tratamiento es menos probable que se equivoque igual.
+        """
+        if frame_rgb is None or frame_rgb.size == 0:
+            return None
+        if frame_rgb.ndim == 3 and frame_rgb.shape[0] in (1, 3, 4):
+            frame_rgb = np.transpose(frame_rgb, (1, 2, 0))
+        h, w = frame_rgb.shape[:2]
+        crop = frame_rgb[int(0.115 * h):int(0.175 * h), int(0.55 * w):int(0.92 * w)]
+        if crop.size == 0:
+            return None
+        try:
+            import re
+            gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+            gray_3x = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+            _, binary = cv2.threshold(gray_3x, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            text = " ".join(get_ocr_reader().readtext(binary, detail=0))
+            # Preferir el número que va detrás de "Nv"; si no aparece, el primer número
+            after_nv = re.findall(r'[Nn][Vv]\.?\s*(\d+)', text)
+            matches = after_nv or re.findall(r'\d+', text)
+            if matches:
+                val = int(matches[0])
+                if 1 <= val <= 9999:
+                    return val
+        except Exception as e:
+            warn_ocr_failure_once(e)
+        return None
+
     def detect_hero_souls_to_ascend(self, frame_rgb: np.ndarray) -> Optional[int]:
         """
         Lee el texto del panel superior derecho de los héroes (en la cabecera marrón)

@@ -475,73 +475,11 @@ class ClickerHeroesEnv(gym.Env):
             obs = np.transpose(obs, (2, 0, 1))
         self.last_observation = obs
 
-        # 5. Sincronización visual del nivel real mediante OpenCV / OCR con estabilidad temporal
+        # 5. Sincronización visual del nivel real mediante OCR con estabilidad temporal (M4)
         if not self.mock_mode and (self.current_step % 5 == 0 or actual_action_executed == InputController.ACTION_NEXT_ZONE_PROGRESS):
             detected_zone = self.smart_vision.detect_zone_number_from_screen(self.last_raw_rgb)
             if detected_zone is not None and 1 <= detected_zone <= 1000:
-                self.zone_detection_history.append(detected_zone)
-                if len(self.zone_detection_history) > 6:
-                    self.zone_detection_history.pop(0)
-
-                # Requiere que al menos 2 lecturas recientes confirmen el mismo nivel
-                if self.zone_detection_history.count(detected_zone) >= 2:
-                    # Si lee la misma zona 4 veces en el historial, confiamos plenamente aunque sea un salto grande
-                    is_very_stable = self.zone_detection_history.count(detected_zone) >= 4
-                    
-                    # Evitar saltos de miles de niveles por errores consistentes de OCR
-                    is_plausible_jump = (self.current_zone == 1 and detected_zone <= 200) or \
-                                       (self.current_zone - 2 <= detected_zone <= self.current_zone + 3) or \
-                                       (is_very_stable and abs(detected_zone - self.current_zone) <= 200)
-
-                    if is_plausible_jump:
-                        if detected_zone > self.current_zone:
-                            # Actualizar zona interna pero NO dar recompensa todavía
-                            boss_steps_before_reset = self.steps_fighting_current_boss
-                            self.steps_in_current_zone = 0
-                            self.steps_fighting_current_boss = 0
-                            self.boss_fight_start_time = 0.0
-
-                            # ¿Es una zona NUEVA RÉCORD que nunca se ha alcanzado?
-                            if detected_zone > self.max_zone_reached:
-                                is_boss_defeat = ((detected_zone - 1) % 5 == 0) or (boss_steps_before_reset > 0)
-                                advance_bonus_reward += 200.0 if is_boss_defeat else 20.0
-                                
-                                self.max_zone_reached = detected_zone
-                                self.current_zone = detected_zone
-                                self.global_steps_stuck = 0
-                                self.can_advance_to_new_zone = False
-                                self.retreated_from_boss = False
-                                self.advance_locked = False
-                                self.last_event_msg = f"🏰 [¡NUEVO RÉCORD!] Avanza a Zona {detected_zone} (+{200.0 if is_boss_defeat else 20.0:.0f} pts)"
-                            else:
-                                # Volviendo a una zona ya alcanzada (ej: farm -> boss zone)
-                                self.last_event_msg = f"↩️ [REGRESO] Volviendo a Zona {detected_zone} (ya alcanzada)"
-
-                        elif detected_zone < self.current_zone:
-                            # Filtro Anti-Glitches de OCR:
-                            # El juego SÓLO te expulsa hacia atrás si pierdes contra un JEFE (Múltiplo de 5).
-                            # Si estábamos en la zona 23 y leemos 22, es un 100% fallo de lectura del OCR.
-                            if self.current_zone % 5 != 0:
-                                # Ignoramos el error visual del OCR
-                                detected_zone = self.current_zone
-                            else:
-                                self.steps_in_current_zone = 0
-                                self.steps_fighting_current_boss = 0
-                                self.boss_fight_start_time = 0.0
-                                # Cancelar candidato si retrocede
-                                self.new_zone_candidate = None
-                                self.zone_advance_rewarded = False
-                                
-                                # NUEVO: Si el juego nos tira para atrás automáticamente (por perder contra un jefe)
-                                # Activamos el candado para obligar a la IA a farmear 5 mejoras antes de volver
-                                self.advance_locked = True
-                                self.needs_to_press_a = True
-                                self.upgrades_purchased_since_retreat = 0
-                                self.can_advance_to_new_zone = False
-                                
-                                self.last_event_msg = f"🛡️ [FARMEANDO] Retroceso forzado a Zona {detected_zone} (Candado Activado)"
-
-                        self.current_zone = detected_zone
+                advance_bonus_reward += self._sync_zone_from_ocr(detected_zone)
 
             # INVARIANTE: max_zone_reached solo se actualiza cuando se confirma con estabilidad (arriba)
             # Pero siempre debe ser >= current_zone en caso de que se establezca por primera vez
@@ -655,6 +593,101 @@ class ClickerHeroesEnv(gym.Env):
         )
 
         return obs, reward, terminated, truncated, info
+
+    # M4: reglas para aceptar una zona leída por OCR
+    ZONE_SMALL_ADVANCE = 3        # subida normal entre dos lecturas (cada ~5 pasos)
+    ZONE_STABLE_READS = 4         # lecturas iguales (de las 6 últimas) para un salto raro
+    ZONE_MAX_JUMP = 200
+
+    def _sync_zone_from_ocr(self, detected_zone: int) -> float:
+        """
+        M4: actualiza la zona con una lectura de OCR y devuelve el premio a sumar.
+        Un OCR sobre una imagen quieta se equivoca siempre igual, así que "4 de 6 lecturas" no basta
+        para fiarse de un salto raro. Reglas:
+        1. Subida pequeña (+1 a +3) confirmada 2 veces: avance normal (paga récord si lo es).
+        2. Bajada de exactamente 1 desde una zona de jefe (múltiplo de 5): derrota contra el jefe
+           (el juego te devuelve a la zona anterior). Activa el candado.
+        3. Cualquier otro cambio (subida grande, bajada rara): solo con 4 de 6 lecturas iguales Y una
+           segunda lectura con otro tratamiento de la imagen que dé lo mismo. Se resincroniza SIN
+           premio y sin candado. Si no, se ignora (casi seguro error de lectura).
+        """
+        self.zone_detection_history.append(detected_zone)
+        if len(self.zone_detection_history) > 6:
+            self.zone_detection_history.pop(0)
+
+        confirmations = self.zone_detection_history.count(detected_zone)
+        if confirmations < 2 or detected_zone == self.current_zone:
+            return 0.0
+
+        delta = detected_zone - self.current_zone
+        if 0 < delta <= self.ZONE_SMALL_ADVANCE:
+            return self._apply_zone_advance(detected_zone)
+
+        if delta == -1 and self.current_zone % 5 == 0:
+            self._apply_boss_retreat(detected_zone)
+            return 0.0
+
+        if (confirmations >= self.ZONE_STABLE_READS and abs(delta) <= self.ZONE_MAX_JUMP
+                and self.smart_vision.read_zone_number_alt(self.last_raw_rgb) == detected_zone):
+            self._resync_zone(detected_zone)
+        return 0.0
+
+    def _apply_zone_advance(self, detected_zone: int) -> float:
+        """Subida pequeña confirmada. Devuelve el premio (solo si es zona récord)."""
+        boss_steps_before_reset = self.steps_fighting_current_boss
+        self.steps_in_current_zone = 0
+        self.steps_fighting_current_boss = 0
+        self.boss_fight_start_time = 0.0
+        reward = 0.0
+
+        # ¿Es una zona NUEVA RÉCORD que nunca se ha alcanzado?
+        if detected_zone > self.max_zone_reached:
+            is_boss_defeat = ((detected_zone - 1) % 5 == 0) or (boss_steps_before_reset > 0)
+            reward = 200.0 if is_boss_defeat else 20.0
+            self.max_zone_reached = detected_zone
+            self.global_steps_stuck = 0
+            self.can_advance_to_new_zone = False
+            self.retreated_from_boss = False
+            self.advance_locked = False
+            self.last_event_msg = f"🏰 [¡NUEVO RÉCORD!] Avanza a Zona {detected_zone} (+{reward:.0f} pts)"
+        else:
+            # Volviendo a una zona ya alcanzada (ej: farm -> boss zone)
+            self.last_event_msg = f"↩️ [REGRESO] Volviendo a Zona {detected_zone} (ya alcanzada)"
+        self.current_zone = detected_zone
+        return reward
+
+    def _apply_boss_retreat(self, detected_zone: int) -> None:
+        """Derrota contra el jefe: el juego devuelve a la zona anterior. Activa el candado."""
+        self.steps_in_current_zone = 0
+        self.steps_fighting_current_boss = 0
+        self.boss_fight_start_time = 0.0
+        self.new_zone_candidate = None
+        self.zone_advance_rewarded = False
+        # Obligar a la IA a farmear 5 mejoras antes de volver
+        self.advance_locked = True
+        self.needs_to_press_a = True
+        self.upgrades_purchased_since_retreat = 0
+        self.can_advance_to_new_zone = False
+        self.current_zone = detected_zone
+        self.last_event_msg = f"🛡️ [FARMEANDO] Retroceso forzado a Zona {detected_zone} (Candado Activado)"
+
+    def _resync_zone(self, detected_zone: int) -> None:
+        """
+        Salto raro confirmado por dos lecturas distintas: se corrige la zona SIN premio.
+        Hacia abajo solo lo explica una ascensión o un cambio manual (la IA no puede retroceder),
+        así que la zona récord también se corrige.
+        """
+        old_zone = self.current_zone
+        self.current_zone = detected_zone
+        if detected_zone > self.max_zone_reached or detected_zone < old_zone:
+            self.max_zone_reached = detected_zone
+        self.steps_in_current_zone = 0
+        self.steps_fighting_current_boss = 0
+        self.boss_fight_start_time = 0.0
+        self.global_steps_stuck = 0
+        self.advance_locked = False
+        self.can_advance_to_new_zone = False
+        self.last_event_msg = f"🔁 [RESINCRONIZACIÓN] Zona {old_zone} -> {detected_zone} (doble lectura OCR, sin premio)"
 
     def _close_popup_if_confirmed(self) -> bool:
         """
