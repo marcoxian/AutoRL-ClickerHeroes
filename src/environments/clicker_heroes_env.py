@@ -249,7 +249,18 @@ class ClickerHeroesEnv(gym.Env):
                     if self.channel_first:
                         obs = np.transpose(obs, (2, 0, 1))
                     self.last_observation = obs
-                    return obs, 500.0, False, False, {"is_mock": False, "current_zone": 1, "msg": self.last_event_msg}
+
+                    # Misma contabilidad que el resto de pasos (paso, telemetría e info)
+                    reward = 500.0
+                    self.last_action_name = "Ascensión"
+                    self.has_boss_timer_active = False
+                    self.last_step_reward = reward
+                    self.episode_total_reward += reward
+                    self.current_step += 1
+                    truncated = self.current_step >= self.max_steps
+                    info = self._build_step_info(reward_capped=False, blocked_action=False)
+                    info["msg"] = self.last_event_msg
+                    return obs, reward, False, truncated, info
 
         # Detección del estado del Jefe y cronometraje
         has_boss_timer = False
@@ -603,7 +614,22 @@ class ClickerHeroesEnv(gym.Env):
         terminated = False
         truncated = self.current_step >= self.max_steps
 
-        info = {
+        info = self._build_step_info(
+            reward_capped=cap_damage_reward,
+            blocked_action=actual_action_executed != action,
+            reward_info=reward_info,
+        )
+
+        return obs, reward, terminated, truncated, info
+
+    def _build_step_info(
+        self,
+        reward_capped: bool,
+        blocked_action: bool,
+        reward_info: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Diccionario info común a todos los pasos."""
+        return {
             "step": self.current_step,
             "current_zone": self.current_zone,
             "max_zone_reached": self.max_zone_reached,
@@ -611,13 +637,10 @@ class ClickerHeroesEnv(gym.Env):
             "can_advance": self.can_advance_to_new_zone,
             "retreated_from_boss": self.retreated_from_boss,
             "advance_locked": self.advance_locked,
-            "reward_capped": cap_damage_reward,
-            "blocked_action": actual_action_executed != action,
-            **reward_info,
+            "reward_capped": reward_capped,
+            "blocked_action": blocked_action,
+            **(reward_info or {}),
         }
-
-        return obs, reward, terminated, truncated, info
-
 
 
 
