@@ -21,3 +21,5 @@ tqdm>=4.65.0
 # Commercial Screen Capture & Virtual Input Control (Prepared for Phase 2 & 3)
 mss>=9.0.0
 pydirectinput>=1.0.4
+easyocr>=1.7.0
+pyperclip>=1.8.2

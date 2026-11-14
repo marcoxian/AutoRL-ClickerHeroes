@@ -5,6 +5,7 @@ Uses OpenCV HSV color filtering and ROI analysis to extract HP bars, kill signal
 from typing import Dict, List, Tuple, Any
 import cv2
 import numpy as np
+from src.utils.smart_vision import get_ocr_reader, warn_ocr_failure_once
 
 
 class RewardExtractor:
@@ -101,15 +102,12 @@ class RewardExtractor:
 
         # Solo comprobar texto 'Muerto' / 'Dead' mediante OCR - el único método fiable
         try:
-            if not hasattr(self, "_ocr_reader"):
-                import easyocr
-                self._ocr_reader = easyocr.Reader(['es', 'en'], gpu=False, verbose=False)
-            res = self._ocr_reader.readtext(crop, detail=0)
+            res = get_ocr_reader().readtext(crop, detail=0)
             text = " ".join(res).lower()
             if "muert" in text or "dead" in text:
                 return True
-        except Exception:
-            pass
+        except Exception as e:
+            warn_ocr_failure_once(e)
 
         return False
 

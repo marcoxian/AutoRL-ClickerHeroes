@@ -12,6 +12,28 @@ import cv2
 import numpy as np
 
 
+
+# --- Lector OCR compartido (una sola copia en memoria) ---
+_OCR_READER = None
+_OCR_WARNED = False
+
+
+def get_ocr_reader():
+    """Devuelve el lector EasyOCR único. Si no se puede crear, avisa una sola vez y devuelve None."""
+    global _OCR_READER
+    if _OCR_READER is None:
+        import easyocr
+        _OCR_READER = easyocr.Reader(['es', 'en'], gpu=False, verbose=False)
+    return _OCR_READER
+
+
+def warn_ocr_failure_once(exc):
+    """Avisa una sola vez de que el OCR falla (antes se ignoraba en silencio)."""
+    global _OCR_WARNED
+    if not _OCR_WARNED:
+        _OCR_WARNED = True
+        print(f"⚠️ [OCR] EasyOCR falla y se desactiva la lectura de texto: {type(exc).__name__}: {exc}")
+
 class SmartVisionController:
     """
     Controlador de Visión Computacional Avanzada.
@@ -333,15 +355,12 @@ class SmartVisionController:
             return None
 
         try:
-            if not hasattr(self, "_ocr_reader"):
-                import easyocr
-                self._ocr_reader = easyocr.Reader(['es', 'en'], gpu=False, verbose=False)
 
             # Escalar x2 mejora drásticamente la lectura de EasyOCR para fuentes pequeñas
             gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
             gray_2x = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
             
-            results = self._ocr_reader.readtext(gray_2x, detail=0)
+            results = get_ocr_reader().readtext(gray_2x, detail=0)
             text = " ".join(results)
             import re
             
@@ -353,8 +372,8 @@ class SmartVisionController:
                 val = int(matches[0]) 
                 if 1 <= val <= 9999:
                     return val
-        except Exception:
-            pass
+        except Exception as e:
+            warn_ocr_failure_once(e)
 
 
 
@@ -383,15 +402,12 @@ class SmartVisionController:
             return None
 
         try:
-            if not hasattr(self, "_ocr_reader"):
-                import easyocr
-                self._ocr_reader = easyocr.Reader(['es', 'en'], gpu=False, verbose=False)
 
             # Escalar x2 mejora drásticamente la lectura de EasyOCR
             gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
             gray_2x = cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
             
-            results = self._ocr_reader.readtext(gray_2x, detail=0)
+            results = get_ocr_reader().readtext(gray_2x, detail=0)
             text = " ".join(results).lower()
             
             import re
@@ -399,8 +415,8 @@ class SmartVisionController:
             match = re.search(r'\+(\d+)\s*(tras|ascens)', text)
             if match:
                 return int(match.group(1))
-        except Exception:
-            pass
+        except Exception as e:
+            warn_ocr_failure_once(e)
 
         return None
 
