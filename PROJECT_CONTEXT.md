@@ -30,7 +30,8 @@ El agente PPO tiene una salida categórica de 8 acciones (`input_controller.py`,
 Ya no hay flechas izquierda/derecha de zona ni acción de retroceso manual.
 
 **Reinicio y ascensión:** `soft_reset_game_save()` importa una partida guardada (portapapeles + menú de ajustes) y
-`force_ascension()` asciende por el portal. El entorno asciende solo cuando lleva mucho atascado y hay suficientes almas.
+`force_ascension()` asciende por el portal. El entorno asciende solo cuando lleva mucho atascado y hay suficientes almas;
+después lee la zona con OCR y solo reinicia su estado si es ≤ 5. La ascensión no da premio (la hace la macro, no la IA).
 
 ## 3. Lógica de Recompensa (Reward Shaping)
 Totalmente enfocada en evitar *Reward Hacking* y fomentar la progresión pura.

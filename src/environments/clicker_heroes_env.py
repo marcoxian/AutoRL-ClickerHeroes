@@ -218,36 +218,36 @@ class ClickerHeroesEnv(gym.Env):
                 time.sleep(0.3)
                 self.last_raw_rgb = self.screen_capture.capture_raw_rgb()
 
-        # 0.1 Lógica de ASCENSIÓN FORZADA
-        # Si la IA lleva estancada mucho tiempo (ej. 300 pasos sin récord de zona) y tiene al menos 10 almas pendientes
+        # 0.1 Lógica de ASCENSIÓN FORZADA (macro, no la decide la IA)
+        # Si lleva estancada mucho tiempo (300 pasos sin récord de zona) y hay al menos 10 almas pendientes.
+        # A4: después de la macro se comprueba con OCR que la zona volvió a ser <= 5. Solo entonces se
+        # reinicia el estado. No da premio: la IA no la provoca, y premiarla enseñaría a quedarse atascada.
         if not self.mock_mode and self.last_raw_rgb is not None:
             if self.global_steps_stuck > 300 and self.max_zone_reached >= 135:
                 souls_to_ascend = self.smart_vision.detect_hero_souls_to_ascend(self.last_raw_rgb)
                 if souls_to_ascend is not None and souls_to_ascend >= 10:
-                    self.last_event_msg = f"🔄 [ASCENSIÓN FORZADA] {souls_to_ascend} almas listas tras {self.global_steps_stuck} pasos atascado."
-                    print(f"\n{self.last_event_msg}\n")
+                    print(f"\n🔄 [ASCENSIÓN FORZADA] {souls_to_ascend} almas listas tras {self.global_steps_stuck} pasos atascado.\n")
                     self.input_controller.force_ascension()
-                    
-                    # Reiniciar estado local tras ascensión
-                    self.current_zone = 1
-                    self.max_zone_reached = 1
-                    self.global_steps_stuck = 0
-                    self.steps_fighting_current_boss = 0
-                    self.boss_fight_start_time = 0.0
-                    self.scroll_depth = 0
-                    self.needs_to_press_a = True
-                    
-                    # Pequeña penalización/recompensa. Recompensamos masivamente por ascender para que lo asocie si fuera RL, 
-                    # pero como es macro, solo devolvemos el estado reseteado.
-                    self.last_raw_rgb = self.screen_capture.capture_raw_rgb()
+                    ascended, zone_after = self._confirm_ascension()
+                    if ascended:
+                        self._reset_state_after_ascension(zone_after)
+                        self.last_event_msg = (f"🔄 [ASCENSIÓN CONFIRMADA] {souls_to_ascend} almas. "
+                                               f"Zona leída tras la macro: {zone_after}")
+                    else:
+                        # No se reinicia nada. Esperar otros 300 pasos antes de reintentar.
+                        self.global_steps_stuck = 0
+                        self.last_event_msg = (f"⚠️ [ASCENSIÓN FALLIDA] Tras la macro la zona leída es {zone_after}. "
+                                               f"No se reinicia el estado; reintento en 300 pasos.")
+                    print(f"\n{self.last_event_msg}\n")
+
                     obs = cv2.resize(self.last_raw_rgb, self.target_size, interpolation=cv2.INTER_AREA)
                     if self.channel_first:
                         obs = np.transpose(obs, (2, 0, 1))
                     self.last_observation = obs
 
                     # Misma contabilidad que el resto de pasos (paso, telemetría e info)
-                    reward = 500.0
-                    self.last_action_name = "Ascensión"
+                    reward = 0.0
+                    self.last_action_name = "Ascensión" if ascended else "Ascensión fallida"
                     self.has_boss_timer_active = False
                     self.last_step_reward = reward
                     self.episode_total_reward += reward
@@ -255,6 +255,7 @@ class ClickerHeroesEnv(gym.Env):
                     truncated = self.current_step >= self.max_steps
                     info = self._build_step_info(reward_capped=False, blocked_action=False)
                     info["msg"] = self.last_event_msg
+                    info["ascended"] = ascended
                     return obs, reward, False, truncated, info
 
         # Detección del estado del Jefe y cronometraje
@@ -619,6 +620,41 @@ class ClickerHeroesEnv(gym.Env):
         )
 
         return obs, reward, terminated, truncated, info
+
+    def _confirm_ascension(self, attempts: int = 3, wait_s: float = 1.0) -> Tuple[bool, Optional[int]]:
+        """
+        A4: tras la macro de ascensión, lee la zona con OCR hasta `attempts` veces.
+        Devuelve (True, zona) si alguna lectura es <= 5; si no, (False, última lectura o None).
+        Deja en self.last_raw_rgb la última captura.
+        """
+        zone = None
+        for _ in range(attempts):
+            time.sleep(wait_s)
+            self.last_raw_rgb = self.screen_capture.capture_raw_rgb()
+            zone = self.smart_vision.detect_zone_number_from_screen(self.last_raw_rgb)
+            if zone is not None and 1 <= zone <= 5:
+                return True, zone
+        return False, zone
+
+    def _reset_state_after_ascension(self, zone_after: int) -> None:
+        """Estado de partida nueva tras una ascensión confirmada."""
+        self.current_zone = zone_after
+        self.max_zone_reached = zone_after
+        self.global_steps_stuck = 0
+        self.steps_in_current_zone = 0
+        self.steps_fighting_current_boss = 0
+        self.boss_fight_start_time = 0.0
+        self.scroll_depth = 0
+        self.advance_locked = False
+        self.upgrades_purchased_since_retreat = 0
+        self.can_advance_to_new_zone = False
+        self.retreated_from_boss = False
+        self.zone_detection_history.clear()
+        self.reward_extractor.reset()
+        # Como en reset(): la acción 4 solo sirve si la bota se ve apagada
+        self.needs_to_press_a = bool(
+            self.last_raw_rgb is not None and self.smart_vision.is_auto_progression_off(self.last_raw_rgb)
+        )
 
     def _build_step_info(
         self,
