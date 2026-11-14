@@ -69,3 +69,6 @@ Fallos conocidos y su prioridad: `REVISION.md`.
 - **Plantillas (Template Matching):** Implementado `cv2.matchTemplate` con threshold ajustado para localizar el color de los iconos cuadrados de habilidades (`.tempmediaStorage/debug_verified_h1_green.png`, etc.).
 - **Optuna Bayesiano:** Ajustes descubiertos por AutoRL para PPO actualmente cargados en `train_clicker_heroes_autorl.py`:
   - Valores del último modelo bueno: lr 0.00031, lote 32, filtros 32. `--resume` los lee del modelo guardado.
+  - Puntuación (una sola, para la poda y el final; `optuna_score()`): zonas ganadas por cada 1000 pasos + recompensa
+    media por paso. Zonas ganadas = zona más alta del ensayo − zona al empezar. Estudio `clicker_heroes_ppo_tuning_v2`
+    (el antiguo usaba otra escala).

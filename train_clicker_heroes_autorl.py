@@ -70,6 +70,20 @@ from stable_baselines3.common.callbacks import BaseCallback, CallbackList
 import datetime
 import json
 
+def optuna_score(zones_gained: int, reward_sum: float, n_steps: int) -> float:
+    """
+    M1: puntuación ÚNICA de Optuna (la misma para la poda y para el resultado final).
+      zonas ganadas por cada 1000 pasos + recompensa media por paso
+    - Zonas ganadas = zona más alta vista en el ensayo - zona al empezar: no depende de cómo estaba
+      la partida antes, y una ascensión (vuelta a zona 1) no la hace bajar.
+    - Las dos partes son medias por paso, así que no crecen con la duración del ensayo.
+    - La zona manda; la recompensa media desempata.
+    """
+    if n_steps <= 0:
+        return 0.0
+    return zones_gained * 1000.0 / n_steps + reward_sum / n_steps
+
+
 class TrialProgressCallback(BaseCallback):
     """
     Barra de progreso visual interactiva con seguimiento de Zonas/Niveles en tiempo real,
@@ -94,6 +108,11 @@ class TrialProgressCallback(BaseCallback):
         self.last_step = 0
         self.last_prune_check = 0
         self.last_heartbeat_step = 0
+        # Datos para la puntuación de Optuna (M1)
+        self.start_zone: Optional[int] = None
+        self.peak_zone = 1
+        self.reward_sum = 0.0
+        self.n_steps = 0
         self.log_file = os.path.join("logs", "clicker_heroes_history.log")
         self.events_file = os.path.join("logs", "clicker_heroes_events.jsonl")
         os.makedirs("logs", exist_ok=True)
@@ -111,6 +130,23 @@ class TrialProgressCallback(BaseCallback):
         with open(self.log_file, "a", encoding="utf-8") as f:
             f.write(start_msg + "\n")
 
+    @property
+    def zones_gained(self) -> int:
+        return max(0, self.peak_zone - (self.start_zone or self.peak_zone))
+
+    def score(self) -> float:
+        return optuna_score(self.zones_gained, self.reward_sum, self.n_steps)
+
+    def _track_score(self, env_inst) -> None:
+        rewards = self.locals.get("rewards") if self.locals else None
+        if rewards is not None:
+            self.reward_sum += float(np.sum(rewards))
+            self.n_steps += 1
+        zone = int(getattr(env_inst, "max_zone_reached", 1))
+        if self.start_zone is None:
+            self.start_zone = zone
+        self.peak_zone = max(self.peak_zone, zone)
+
     def _on_step(self) -> bool:
         delta = self.num_timesteps - self.last_step
         if delta > 0:
@@ -123,6 +159,7 @@ class TrialProgressCallback(BaseCallback):
                 env_inst = venv.envs[0].unwrapped
                 current_zone = getattr(env_inst, "current_zone", 1)
                 max_zone = getattr(env_inst, "max_zone_reached", 1)
+                self._track_score(env_inst)
                 last_rew = getattr(env_inst, "last_step_reward", 0.0)
                 ep_rew = getattr(env_inst, "episode_total_reward", 0.0)
                 last_act = getattr(env_inst, "last_action_name", "N/A")
@@ -180,13 +217,7 @@ class TrialProgressCallback(BaseCallback):
             # PODA AUTOMÁTICA (PRUNING)
             if self.trial is not None and (self.num_timesteps - self.last_prune_check) >= self.prune_interval:
                 self.last_prune_check = self.num_timesteps
-                try:
-                    ep_rewards = getattr(venv.envs[0], "get_episode_rewards", lambda: [])()
-                    mean_rew = float(np.mean(ep_rewards[-5:])) if ep_rewards else 0.0
-                except Exception:
-                    mean_rew = 0.0
-
-                intermediate_score = (max_zone * 20.0) + mean_rew
+                intermediate_score = self.score()
                 self.trial.report(intermediate_score, step=self.num_timesteps)
 
                 if self.trial.should_prune():
@@ -401,6 +432,16 @@ def train_single_agent(
 
 
 
+def _save_score_attrs(trial: optuna.Trial, cb: "TrialProgressCallback", final_zone: int) -> None:
+    """Guarda en el estudio las piezas de la puntuación (M1), para poder revisarla después."""
+    trial.set_user_attr("final_zone", final_zone)
+    trial.set_user_attr("max_zone", cb.peak_zone)
+    trial.set_user_attr("start_zone", cb.start_zone)
+    trial.set_user_attr("zones_gained", cb.zones_gained)
+    trial.set_user_attr("n_steps", cb.n_steps)
+    trial.set_user_attr("mean_step_reward", cb.reward_sum / max(1, cb.n_steps))
+
+
 def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, mock_mode: bool = True):
     """Ejecuta optimización de hiperparámetros con Optuna."""
     print(f"\n" + "=" * 70)
@@ -485,32 +526,25 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
         try:
             model.learn(total_timesteps=timesteps_per_trial, callback=cb_list)
 
-            # Obtener datos de zonas alcanzadas y recompensa acumulada de la partida real
+            # Misma fórmula que la poda (M1)
             final_zone = 1
-            max_zone = 1
-            trial_reward = 0.0
             try:
                 venv = env
                 while hasattr(venv, "venv"):
                     venv = venv.venv
-                env_inst = venv.envs[0].unwrapped
-                final_zone = getattr(env_inst, "current_zone", 1)
-                max_zone = getattr(env_inst, "max_zone_reached", 1)
-                ep_rewards = getattr(venv.envs[0], "get_episode_rewards", lambda: [])()
-                trial_reward = float(np.sum(ep_rewards)) if ep_rewards else float(getattr(env_inst, "current_step", 0))
+                final_zone = getattr(venv.envs[0].unwrapped, "current_zone", 1)
             except Exception:
                 pass
-
-            trial.set_user_attr("final_zone", final_zone)
-            trial.set_user_attr("max_zone", max_zone)
-            trial.set_user_attr("mean_reward", trial_reward)
+            score = progress_callback.score()
+            mean_step_reward = progress_callback.reward_sum / max(1, progress_callback.n_steps)
+            _save_score_attrs(trial, progress_callback, final_zone)
 
             done_n = trial.number - trial_offset[0] + 1
             pct = (done_n / n_trials) * 100
-            score = (max_zone * 100.0) + trial_reward
             print(f"\n✔ [TRIAL #{trial.number} FINALIZADO | Progreso: {done_n}/{n_trials} ({pct:.0f}%)]")
-            print(f"   📊 Recompensa Acumulada: {trial_reward:.2f} (Puntuación Optuna: {score:.2f})")
-            print(f"   🏰 Zona Final: Nivel {final_zone} | 👑 Zona Récord Máxima: Nivel {max_zone}")
+            print(f"   📊 Puntuación Optuna: {score:.3f} = {progress_callback.zones_gained} zonas ganadas en "
+                  f"{progress_callback.n_steps} pasos + recompensa media/paso {mean_step_reward:.3f}")
+            print(f"   🏰 Zona Final: Nivel {final_zone} | 👑 Zona más alta del ensayo: Nivel {progress_callback.peak_zone}")
             print(f"   ⚙️ Hiperparámetros: LR={lr:.6f}, Batch={batch_size}, Filters={n_filters_base}\n")
 
         except optuna.TrialPruned:
@@ -518,9 +552,7 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
                 venv = env
                 while hasattr(venv, "venv"):
                     venv = venv.venv
-                env_inst = venv.envs[0].unwrapped
-                trial.set_user_attr("final_zone", getattr(env_inst, "current_zone", 1))
-                trial.set_user_attr("max_zone", getattr(env_inst, "max_zone_reached", 1))
+                _save_score_attrs(trial, progress_callback, getattr(venv.envs[0].unwrapped, "current_zone", 1))
             except Exception:
                 pass
             print(f"✂️ [TRIAL #{trial.number} PODADO] Descartado para ahorrar tiempo y avanzar al siguiente ensayo...\n")
@@ -535,8 +567,9 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
         interval_steps=500     # Evalúa poda cada 500 pasos
     )
     
-    # Guardar en base de datos SQLite para no perder el progreso
-    study_name = "clicker_heroes_ppo_tuning"
+    # Guardar en base de datos SQLite para no perder el progreso.
+    # "_v2": desde M1 la puntuación es otra; no mezclar con los ensayos del estudio antiguo.
+    study_name = "clicker_heroes_ppo_tuning_v2"
     storage_name = "sqlite:///optuna_study.db"
     
     study = optuna.create_study(
@@ -554,20 +587,21 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
         print("=" * 75)
         best = study.best_trial
         print(f"⭐ MEJOR TRIAL: #{best.number}")
-        print(f"⭐ MEJOR RECOMPENSA MEDIA: {best.user_attrs.get('mean_reward', best.value):.2f}")
-        print(f"⭐ ZONA RÉCORD DEL MEJOR TRIAL: Nivel {best.user_attrs.get('max_zone', 'N/A')}")
+        print(f"⭐ MEJOR PUNTUACIÓN: {best.value:.3f} ({best.user_attrs.get('zones_gained', 'N/A')} zonas ganadas, "
+              f"recompensa media/paso {best.user_attrs.get('mean_step_reward', float('nan')):.3f})")
+        print(f"⭐ ZONA MÁS ALTA DEL MEJOR TRIAL: Nivel {best.user_attrs.get('max_zone', 'N/A')}")
         print(f"⭐ MEJORES HIPERPARÁMETROS:")
         for k, v in best.params.items():
             print(f"   - {k}: {v}")
 
         print("\n📋 RESUMEN DETALLADO DE TODOS LOS ENSAYOS (TRIALS):")
         print("-" * 75)
-        print(f"{'Trial #':<9} | {'Estado':<10} | {'Recompensa':<12} | {'Zona Final':<11} | {'Zona Récord':<12} | {'Parámetros'}")
+        print(f"{'Trial #':<9} | {'Estado':<10} | {'Puntuación':<12} | {'Zona Final':<11} | {'Zona Récord':<12} | {'Parámetros'}")
         print("-" * 75)
         for t in study.trials:
             fz = t.user_attrs.get('final_zone', 'N/A')
             mz = t.user_attrs.get('max_zone', 'N/A')
-            raw_rew = t.user_attrs.get('mean_reward', t.value)
+            raw_rew = t.value
             lr_str = f"{t.params.get('learning_rate', 0):.5f}"
             bs_str = f"{t.params.get('batch_size', 'N/A')}"
             fl_str = f"{t.params.get('n_filters_base', 'N/A')}"
