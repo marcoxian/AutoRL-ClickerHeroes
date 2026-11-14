@@ -236,10 +236,12 @@ class InputController:
 
             # 4. Pegar texto (Ctrl + V)
             pydirectinput.keyDown('ctrl')
-            time.sleep(0.05)
-            pydirectinput.press('v')
-            time.sleep(0.05)
-            pydirectinput.keyUp('ctrl')
+            try:
+                time.sleep(0.05)
+                pydirectinput.press('v')
+                time.sleep(0.05)
+            finally:
+                pydirectinput.keyUp('ctrl')  # que Ctrl nunca se quede pulsado
             time.sleep(0.2)
 
             # 5. Clic en el botón "Importar" de la ventana modal
