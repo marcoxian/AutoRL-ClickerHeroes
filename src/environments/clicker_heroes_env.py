@@ -559,8 +559,6 @@ class ClickerHeroesEnv(gym.Env):
             if self.steps_in_current_zone % 50 == 0:
                 self.last_event_msg = f"⚠️ [PEREZA] ¡Pierdes puntos por no avanzar a la Zona {self.max_zone_reached + 1 if is_progression_off else self.max_zone_reached}!"
 
-        reward += blocked_action_penalty + advance_bonus_reward + skill_bonus_reward + upgrade_bonus_reward + bleeding_penalty
-
         # Registrar métricas para el display en tiempo real
         ACTION_NAME_MAP = {
             InputController.ACTION_NOOP: "NoOp",
@@ -574,8 +572,6 @@ class ClickerHeroesEnv(gym.Env):
         }
         self.last_action_name = ACTION_NAME_MAP.get(actual_action_executed, str(actual_action_executed))
         self.has_boss_timer_active = has_boss_timer
-        self.last_step_reward = float(reward)
-        self.episode_total_reward += float(reward)
 
         if reward_info.get("stage_completed", False):
             self.can_advance_to_new_zone = True
@@ -595,13 +591,19 @@ class ClickerHeroesEnv(gym.Env):
                     self.current_zone = self.new_zone_candidate if self.new_zone_candidate is not None else max(self.current_zone + 1, self.max_zone_reached + 1)
                     self.max_zone_reached = max(self.max_zone_reached, self.current_zone)
                     self.global_steps_stuck = 0
-                    advance_bonus_reward = 20.0  # Gran premio por avanzar
+                    advance_bonus_reward += 20.0  # Gran premio por avanzar
                     self.last_event_msg = f"🏰 [¡NUEVO RÉCORD!] Avanza a Zona {self.current_zone} (+20 pts)"
                     self.zone_advance_rewarded = True
+                else:
+                    # En modo LIVE: la recompensa vendrá del OCR cuando confirme la zona nueva
+                    self.last_event_msg = f"🔄 [AVANCE AUTOMÁTICO] Intentando avanzar desde Zona {self.current_zone} (recompensa pendiente de confirmación OCR)"
                 self.steps_fighting_current_boss = 0
                 self.boss_fight_start_time = 0.0
-                # En modo LIVE: la recompensa vendrá del OCR cuando confirme la zona nueva
-                self.last_event_msg = f"🔄 [AVANCE AUTOMÁTICO] Intentando avanzar desde Zona {self.current_zone} (recompensa pendiente de confirmación OCR)"
+
+        # Suma final (después del avance automático, para que su premio sí se cobre)
+        reward += blocked_action_penalty + advance_bonus_reward + skill_bonus_reward + upgrade_bonus_reward + bleeding_penalty
+        self.last_step_reward = float(reward)
+        self.episode_total_reward += float(reward)
 
 
 

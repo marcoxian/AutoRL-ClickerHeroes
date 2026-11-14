@@ -38,6 +38,7 @@ class RewardExtractor:
         self.consecutive_kills: int = 0
         self.last_actions: List[int] = []
         self.skill_cooldown: int = 0
+        self.mock_kill_pending: bool = False  # Mock: el monstruo simulado acaba de morir y reaparecer
 
 
     def extract_hp(self, frame_rgb: np.ndarray) -> float:
@@ -170,8 +171,12 @@ class RewardExtractor:
         # Si estamos en un jefe, el HP se reinicia al 100% por timeout cada 30s. No contar eso como kill.
         hp_respawn_jump = (current_hp - self.last_hp > 0.40) and not is_boss_zone
         hp_reached_zero = (current_hp < 0.05 and self.last_hp > 0.12)
+        # Mock: el monstruo simulado acaba de reaparecer (cuenta también en zonas de jefe).
+        # Coincide en el mismo paso que el salto de vida, así que no se cuenta dos veces.
+        mock_respawn = self.mock_mode and self.mock_kill_pending
+        self.mock_kill_pending = False
 
-        if is_dead_text or hp_respawn_jump or hp_reached_zero:
+        if is_dead_text or hp_respawn_jump or hp_reached_zero or mock_respawn:
             # Recompensa por baja: 5.0 normal, o reducida a 0.2 si el agente se estanca en farmeo sin avanzar
             monster_killed = True
             self.consecutive_kills += 1
@@ -206,6 +211,7 @@ class RewardExtractor:
         self.consecutive_kills = 0
         self.last_actions = []
         self.skill_cooldown = 0
+        self.mock_kill_pending = False
 
 
     def simulate_mock_damage(self, damage: float = 0.2) -> None:
@@ -213,3 +219,4 @@ class RewardExtractor:
         self.mock_hp -= damage
         if self.mock_hp <= 0.0:
             self.mock_hp = 1.0  # Respawn new monster
+            self.mock_kill_pending = True
