@@ -41,7 +41,6 @@ class ClickerHeroesEnv(gym.Env):
         """
         super().__init__()
 
-        self.target_size = target_size
         self.max_steps = max_steps
         self.mock_mode = mock_mode
         self.render_mode = render_mode
@@ -100,9 +99,7 @@ class ClickerHeroesEnv(gym.Env):
         self.episode_total_reward: float = 0.0
         self.has_boss_timer_active: bool = False
         self.last_event_msg: Optional[str] = None
-        self.last_bought_hero_skills: int = 0  # Conteo estable de habilidades COMPRADA al inicio del episodio
         self.new_zone_candidate: Optional[int] = None  # Zona candidata a confirmar como nuevo récord
-        self.new_zone_first_seen: float = 0.0  # Timestamp cuando se vio por primera vez la zona candidata
         self.zone_advance_rewarded: bool = False  # Evita doble recompensa por el mismo avance
         self.needs_to_press_a: bool = False  # Flag estricto que indica si la bota se ha apagado y necesita reactivarse
         self.global_steps_stuck: int = 0  # Steps since max zone was reached
@@ -141,9 +138,7 @@ class ClickerHeroesEnv(gym.Env):
 
         self.last_observation = None
         self.last_raw_rgb = None
-        self.last_bought_hero_skills = 0
         self.new_zone_candidate = None
-        self.new_zone_first_seen = 0.0
         self.zone_advance_rewarded = False
         self.needs_to_press_a = False
         self.scroll_depth = 0
@@ -197,7 +192,6 @@ class ClickerHeroesEnv(gym.Env):
             raise ValueError(f"Action {action} is invalid for action space {self.action_space}.")
         blocked_action_penalty = 0.0
         advance_bonus_reward = 0.0
-        skill_bonus_reward = 0.0
         actual_action_executed = action
         
         self.global_steps_stuck += 1
@@ -500,7 +494,6 @@ class ClickerHeroesEnv(gym.Env):
                                 self.boss_fight_start_time = 0.0
                                 # Cancelar candidato si retrocede
                                 self.new_zone_candidate = None
-                                self.new_zone_first_seen = 0.0
                                 self.zone_advance_rewarded = False
                                 
                                 # NUEVO: Si el juego nos tira para atrás automáticamente (por perder contra un jefe)
@@ -603,7 +596,7 @@ class ClickerHeroesEnv(gym.Env):
                 self.boss_fight_start_time = 0.0
 
         # Suma final (después del avance automático, para que su premio sí se cobre)
-        reward += blocked_action_penalty + advance_bonus_reward + skill_bonus_reward + upgrade_bonus_reward + bleeding_penalty
+        reward += blocked_action_penalty + advance_bonus_reward + upgrade_bonus_reward + bleeding_penalty
         self.last_step_reward = float(reward)
         self.episode_total_reward += float(reward)
 

@@ -82,15 +82,10 @@ class InputController:
         self.turbo_clicks = turbo_clicks
 
         self.mock_mode = mock_mode
-        self.last_action_time = 0.0
         self.smart_vision = SmartVisionController()
 
 
 
-
-    def set_region(self, top: int, left: int, width: int, height: int) -> None:
-        """Updates window bounding box for action mapping."""
-        self.region = {"top": top, "left": left, "width": width, "height": height}
 
     def relative_to_absolute(self, x_rel: float, y_rel: float) -> Tuple[int, int]:
         """
@@ -142,7 +137,6 @@ class InputController:
         # Check safety again right after click execution
         global_emergency_listener.raise_if_stopped()
 
-        self.last_action_time = time.time()
         return abs_x, abs_y
 
     def scroll(self, x_rel: float, y_rel: float, clicks: int = -5, hide_tooltip: bool = True) -> Tuple[int, int]:

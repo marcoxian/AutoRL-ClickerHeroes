@@ -24,13 +24,13 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 import argparse
-from typing import Optional, Dict, Any, Tuple, List, Callable
+from typing import Optional, Dict, Any
 import optuna
 
 
 
 from stable_baselines3 import PPO, DQN
-from stable_baselines3.common.vec_env import DummyVecEnv, VecFrameStack, VecTransposeImage
+from stable_baselines3.common.vec_env import DummyVecEnv, VecFrameStack
 from stable_baselines3.common.evaluation import evaluate_policy
 
 from src.environments.clicker_heroes_env import ClickerHeroesEnv

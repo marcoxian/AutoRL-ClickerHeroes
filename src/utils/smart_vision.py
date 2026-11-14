@@ -42,25 +42,11 @@ class SmartVisionController:
     """
 
     def __init__(self):
-        # Rango HSV para botones azules brillantes de mejoría (+ NV / CONT)
-        self.LOWER_BLUE = np.array([90, 120, 140], dtype=np.uint8)
-        self.UPPER_BLUE = np.array([125, 255, 255], dtype=np.uint8)
-
-        # Rango HSV para la barra de vida de jefes (roja/verde)
-        self.LOWER_HP_RED = np.array([0, 150, 120], dtype=np.uint8)
-        self.UPPER_HP_RED = np.array([10, 255, 255], dtype=np.uint8)
-
         # Rango HSV para botones azules brillantes comprables (+ NV / CONT)
         # Excluye botones desaturados/oscuros no comprables (azul flojo o gris)
         self.LOWER_BLUE = np.array([90, 140, 160], dtype=np.uint8)
         self.UPPER_BLUE = np.array([125, 255, 255], dtype=np.uint8)
 
-        # Rango HSV para icono de calavera / indicador de Boss en barra superior (dorado/rojo)
-        self.LOWER_BOSS_GOLD = np.array([15, 150, 150], dtype=np.uint8)
-        self.UPPER_BOSS_GOLD = np.array([35, 255, 255], dtype=np.uint8)
-
-        self.last_hp = 1.0
-        self.stuck_counter = 0
 
 
 
@@ -310,33 +296,6 @@ class SmartVisionController:
         active_timer_pixels = cv2.countNonZero(mask_red) + cv2.countNonZero(mask_white)
         # Requiere al menos 90 píxeles activos combinados en la zona estricta del reloj
         return active_timer_pixels > 90
-
-    def analyze_boss_and_dps_status(self, frame_rgb: np.ndarray, curr_hp: float) -> Dict[str, Any]:
-
-
-        """
-        Analiza si el jugador está atrapado en un Boss sin suficiente DPS.
-        Si la vida del Boss no baja adecuadamente o el tiempo se agota,
-        devuelve recomendación de retroceder a zona de farmeo de oro (Farm Mode).
-        """
-        hp_delta = self.last_hp - curr_hp
-
-        # Si estamos en zona de Boss y la vida casi no baja
-        if curr_hp > 0.3 and hp_delta < 0.002:
-            self.stuck_counter += 1
-        else:
-            self.stuck_counter = max(0, self.stuck_counter - 1)
-
-        self.last_hp = curr_hp
-
-        is_stuck_on_boss = self.stuck_counter > 15  # Atrapado por más de 15 pasos sin bajar HP
-
-        return {
-            "curr_hp": curr_hp,
-            "hp_delta": hp_delta,
-            "stuck_counter": self.stuck_counter,
-            "recommend_farm_mode": is_stuck_on_boss
-        }
 
     def detect_zone_number_from_screen(self, frame_rgb: np.ndarray) -> Optional[int]:
         """

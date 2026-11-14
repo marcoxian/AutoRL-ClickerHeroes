@@ -38,7 +38,6 @@ class RewardExtractor:
         self.mock_hp: float = 1.0
         self.consecutive_kills: int = 0
         self.last_actions: List[int] = []
-        self.skill_cooldown: int = 0
         self.mock_kill_pending: bool = False  # Mock: el monstruo simulado acaba de morir y reaparecer
 
 
@@ -206,7 +205,6 @@ class RewardExtractor:
         self.mock_hp = initial_hp
         self.consecutive_kills = 0
         self.last_actions = []
-        self.skill_cooldown = 0
         self.mock_kill_pending = False
 
 
