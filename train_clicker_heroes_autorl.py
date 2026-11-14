@@ -101,9 +101,10 @@ class TrialProgressCallback(BaseCallback):
     def _on_training_start(self) -> None:
         desc = f"Trial [{self.trial_num + 1}/{self.total_trials}]"
         self.pbar = tqdm(total=self.total_timesteps, desc=desc, unit="step", dynamic_ncols=True, leave=True)
-        self.last_step = 0
-        self.last_prune_check = 0
-        self.last_heartbeat_step = 0
+        # Con --resume num_timesteps ya no empieza en 0: partir de ahí para que la barra no salte de golpe
+        self.last_step = self.num_timesteps
+        self.last_prune_check = self.num_timesteps
+        self.last_heartbeat_step = self.num_timesteps
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         start_msg = f"\n[{now_str}] 🚀 SESIÓN INICIADA: {self.total_timesteps} pasos programados (Trial #{self.trial_num})"
         tqdm.write(start_msg)
@@ -407,6 +408,8 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
     print(f"💡 Pulsa 'ESC' en cualquier momento para detener y guardar el estudio de forma segura.")
     print("=" * 70 + "\n")
 
+    trial_offset = [0]  # ensayos que el estudio ya tenía al continuar (para mostrar 1/N, no 25/N)
+
     def objective(trial: optuna.Trial) -> float:
         global_emergency_listener.reset()
         lr = trial.suggest_float("learning_rate", 1e-5, 1e-3, log=True)
@@ -472,7 +475,7 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
         safety_callback = EmergencyStopCallback(verbose=0)
         progress_callback = TrialProgressCallback(
             total_timesteps=timesteps_per_trial,
-            trial_num=trial.number,
+            trial_num=trial.number - trial_offset[0],
             total_trials=n_trials,
             trial=trial,
             prune_interval=500,
@@ -502,9 +505,10 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
             trial.set_user_attr("max_zone", max_zone)
             trial.set_user_attr("mean_reward", trial_reward)
 
-            pct = ((trial.number + 1) / n_trials) * 100
+            done_n = trial.number - trial_offset[0] + 1
+            pct = (done_n / n_trials) * 100
             score = (max_zone * 100.0) + trial_reward
-            print(f"\n✔ [TRIAL #{trial.number} FINALIZADO | Progreso: {trial.number + 1}/{n_trials} ({pct:.0f}%)]")
+            print(f"\n✔ [TRIAL #{trial.number} FINALIZADO | Progreso: {done_n}/{n_trials} ({pct:.0f}%)]")
             print(f"   📊 Recompensa Acumulada: {trial_reward:.2f} (Puntuación Optuna: {score:.2f})")
             print(f"   🏰 Zona Final: Nivel {final_zone} | 👑 Zona Récord Máxima: Nivel {max_zone}")
             print(f"   ⚙️ Hiperparámetros: LR={lr:.6f}, Batch={batch_size}, Filters={n_filters_base}\n")
@@ -542,6 +546,7 @@ def tune_hyperparameters(algo: str, n_trials: int, timesteps_per_trial: int, moc
         pruner=pruner,
         load_if_exists=True  # Carga el estudio si ya existía para continuar donde lo dejó
     )
+    trial_offset[0] = len(study.trials)
     try:
         study.optimize(objective, n_trials=n_trials)
         print("\n" + "=" * 75)
