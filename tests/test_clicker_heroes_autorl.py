@@ -3,6 +3,7 @@ Unit and Integration Tests for Phase 3: Emergency Stop & Clicker Heroes Training
 """
 import os
 import sys
+import tempfile
 import unittest
 
 # Ensure project root is in sys.path
@@ -12,6 +13,22 @@ from stable_baselines3 import PPO
 
 from src.utils.safety import EmergencyStopListener, EmergencyStopCallback, EmergencyStopException
 from train_clicker_heroes_autorl import build_stacked_env, train_single_agent
+
+
+_ORIG_CWD = os.getcwd()
+_TMP_DIR = None
+
+
+def setUpModule():
+    """Las rutas de guardado son relativas: trabajar en una carpeta temporal para no pisar models/."""
+    global _TMP_DIR
+    _TMP_DIR = tempfile.TemporaryDirectory()
+    os.chdir(_TMP_DIR.name)
+
+
+def tearDownModule():
+    os.chdir(_ORIG_CWD)
+    _TMP_DIR.cleanup()
 
 
 class TestPhase3SafetyAndTraining(unittest.TestCase):
