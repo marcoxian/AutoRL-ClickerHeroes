@@ -61,6 +61,7 @@ class ClickerHeroesEnv(gym.Env):
 
         self.target_size = target_size
         self.channel_first = True
+        self.scroll_depth = 0  # también aquí: step() antes de reset() no debe fallar
 
         # Initialize sub-modules
         self.screen_capture = ScreenCapture(
