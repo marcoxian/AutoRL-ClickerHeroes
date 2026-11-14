@@ -16,6 +16,15 @@ pydirectinput.FAILSAFE = True
 pydirectinput.PAUSE = 0.005
 
 
+def _stop_if_failsafe(error: BaseException) -> None:
+    """Convierte el FAILSAFE de pydirectinput (ratón en la esquina 0,0) en parada de emergencia."""
+    if isinstance(error, pydirectinput.FailSafeException):
+        global_emergency_listener.request_stop()
+        raise EmergencyStopException(
+            "[PARADA DE EMERGENCIA] Ratón en la esquina superior izquierda (FAILSAFE)."
+        ) from error
+
+
 
 class InputController:
     """
@@ -76,11 +85,6 @@ class InputController:
         self.last_action_time = 0.0
         self.smart_vision = SmartVisionController()
 
-        if not self.mock_mode:
-            try:
-                pydirectinput.FAILSAFE = False
-            except Exception:
-                pass
 
 
 
@@ -130,6 +134,7 @@ class InputController:
                 if self.action_delay > 0:
                     time.sleep(self.action_delay)
             except Exception as e:
+                _stop_if_failsafe(e)
                 if isinstance(e, EmergencyStopException):
                     raise e
                 print(f"⚠️ Alerta de InputController: {e}")
@@ -181,6 +186,7 @@ class InputController:
                 if self.action_delay > 0:
                     time.sleep(self.action_delay)
             except Exception as e:
+                _stop_if_failsafe(e)
                 if isinstance(e, EmergencyStopException):
                     raise e
                 print(f"⚠️ Alerta de InputController: {e}")
@@ -246,6 +252,7 @@ class InputController:
 
             print("✔ [SOFT RESET COMPLETADO] Partida base cargada exitosamente.\n")
         except Exception as e:
+            _stop_if_failsafe(e)
             if isinstance(e, EmergencyStopException):
                 raise e
             print(f"⚠️ Alerta durante soft reset de partida: {e}")
@@ -281,8 +288,8 @@ class InputController:
                 try:
                     pydirectinput.press('a')
                     time.sleep(0.1)
-                except Exception:
-                    pass
+                except Exception as e:
+                    _stop_if_failsafe(e)
             return self.relative_to_absolute(0.88, 0.28)
 
 
@@ -294,8 +301,8 @@ class InputController:
                 try:
                     for k in ('1', '2', '3', '4', '5', '6', '7', '8', '9'):
                         pydirectinput.press(k)
-                except Exception:
-                    pass
+                except Exception as e:
+                    _stop_if_failsafe(e)
 
 
 
@@ -329,8 +336,8 @@ class InputController:
                     finally:
                         try:
                             pydirectinput.keyUp('q')
-                        except Exception:
-                            pass
+                        except Exception as e:
+                            _stop_if_failsafe(e)
                 return self.click(x_r, y_r, clicks=1, hide_tooltip=True)
 
             # Detección dinámica OpenCV de botones azules (+NV) tras cualquier scroll
