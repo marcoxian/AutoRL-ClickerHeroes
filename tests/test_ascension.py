@@ -30,7 +30,7 @@ def make_stuck_env():
     env.last_raw_rgb = frame
     env.screen_capture.capture_raw_rgb = lambda: frame
     sv = env.smart_vision
-    sv.detect_popup_close_button = lambda f: None
+    sv.find_popup_close_candidates = lambda f: []
     sv.is_on_wrong_tab = lambda f: False
     sv.detect_hero_souls_to_ascend = lambda f: 24
     sv.is_auto_progression_off = lambda f: False

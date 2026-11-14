@@ -510,75 +510,106 @@ class SmartVisionController:
         # Si vemos bastantes píxeles rojos en esa zona exacta, la bota está apagada
         return red_pixels > px_area(30, h, w)
 
-    def detect_popup_close_button(self, frame_rgb: np.ndarray) -> Optional[Tuple[float, float]]:
+    # Zonas con botones fijos del juego donde una mancha roja con blanco NO es la X de un popup (A3).
+    # (x_min, x_max, y_min, y_max) en coordenadas relativas del centro detectado.
+    POPUP_EXCLUDED_ZONES = (
+        (0.70, 0.81, 0.20, 0.28),   # reloj del jefe
+        (0.00, 0.30, 0.00, 1.00),   # panel izquierdo (pestañas, héroes, mercenarios...)
+        (0.92, 1.00, 0.00, 1.00),   # columna derecha: portal de ascensión y botones fijos
+        (0.83, 0.95, 0.20, 0.35),   # bota de progresión automática
+    )
+
+    @staticmethod
+    def _looks_like_x(mask_white: np.ndarray) -> bool:
         """
-        Detecta si hay un popup en la pantalla buscando la 'X' roja de cierre algorítmicamente.
-        Busca un círculo rojo brillante que contenga píxeles blancos en forma de X.
-        Es invulnerable a los cambios de tamaño de ventana o resolución (Scale-Invariant).
+        ¿La parte blanca dibuja una X? Debe haber blanco en las dos diagonales y poco blanco en
+        la cruz recta (+) fuera del centro. Un número, una moneda o un brillo no cumplen las dos cosas.
+        """
+        hh, ww = mask_white.shape[:2]
+        n = min(hh, ww)
+        if n < 8:
+            return False
+        m = cv2.resize(mask_white, (n, n), interpolation=cv2.INTER_NEAREST) > 0
+        # Engordar un poco para tolerar trazos finos
+        m = cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+        idx = np.arange(int(0.28 * n), int(0.72 * n))
+        diag1 = float(np.mean(m[idx, idx]))
+        diag2 = float(np.mean(m[idx, n - 1 - idx]))
+        mid = n // 2
+        arm = np.arange(int(0.18 * n), int(0.34 * n))
+        straight = float(np.mean(np.concatenate([
+            m[arm, mid], m[n - 1 - arm, mid], m[mid, arm], m[mid, n - 1 - arm]
+        ])))
+        return diag1 >= 0.5 and diag2 >= 0.5 and straight <= 0.35
+
+    def find_popup_close_candidates(self, frame_rgb: np.ndarray) -> List[Dict[str, Any]]:
+        """
+        A3: todas las manchas rojas/naranjas que podrían ser la X de cierre de un popup, con el motivo
+        por el que se aceptan o se rechazan. Sirve para revisar capturas; la decisión la toma
+        detect_popup_close_button (solo las 'ok').
         """
         if frame_rgb is None or frame_rgb.size == 0:
-            return None
-            
+            return []
         if frame_rgb.ndim == 3 and frame_rgb.shape[0] in (1, 3, 4):
             frame_rgb = np.transpose(frame_rgb, (1, 2, 0))
-            
+
         h_frame, w_frame = frame_rgb.shape[:2]
         hsv = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2HSV)
-        
-        # Filtro estricto para el rojo brillante/naranja del botón X (ampliado a naranjas)
-        lower_red1 = np.array([0, 100, 100], dtype=np.uint8)
-        upper_red1 = np.array([30, 255, 255], dtype=np.uint8)
-        lower_red2 = np.array([160, 100, 100], dtype=np.uint8)
-        upper_red2 = np.array([180, 255, 255], dtype=np.uint8)
-        
-        mask_red = cv2.inRange(hsv, lower_red1, upper_red1) | cv2.inRange(hsv, lower_red2, upper_red2)
-        
+
+        # Rojo brillante / naranja del botón X
+        mask_red = cv2.inRange(hsv, np.array([0, 100, 100], dtype=np.uint8), np.array([30, 255, 255], dtype=np.uint8)) | \
+                   cv2.inRange(hsv, np.array([160, 100, 100], dtype=np.uint8), np.array([180, 255, 255], dtype=np.uint8))
         contours, _ = cv2.findContours(mask_red, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        
+
+        candidates = []
         for c in contours:
             area = cv2.contourArea(c)
-            # El botón de cerrar no es minúsculo ni gigante (entre 0.05% y 2% de la pantalla)
-            if px_area(150, h_frame, w_frame) < area < (h_frame * w_frame * 0.02):
-                x, y, w, h = cv2.boundingRect(c)
-                aspect_ratio = float(w) / max(1, h)
-                
-                # Debe ser más o menos cuadrado (la base de la X es un círculo)
-                if 0.7 < aspect_ratio < 1.3:
-                    # Las X de popup suelen estar en el tercio superior o medio de la pantalla
-                    y_rel = y / h_frame
-                    x_rel = x / w_frame
-                    if y_rel < 0.6 and x_rel > 0.3:
-                        
-                        # Extraer la región interior para buscar la cruz blanca
-                        roi_hsv = hsv[y:y+h, x:x+w]
-                        lower_white = np.array([0, 0, 180], dtype=np.uint8)
-                        upper_white = np.array([180, 80, 255], dtype=np.uint8)
-                        mask_white = cv2.inRange(roi_hsv, lower_white, upper_white)
-                        
-                        white_pixels = cv2.countNonZero(mask_white)
-                        
-                        # La X blanca ocupa entre el 5% y el 40% del área del botón rojo
-                        if (w * h * 0.05) < white_pixels < (w * h * 0.45):
-                            # Centro del botón en coordenadas relativas
-                            center_x_rel = (x + w / 2.0) / w_frame
-                            center_y_rel = (y + h / 2.0) / h_frame
-                            
-                            # IGNORAR FALSO POSITIVO: Reloj de Jefe (Boss Timer)
-                            # El reloj de jefe es un círculo rojo con números blancos situado en [X: 0.70-0.81, Y: 0.20-0.28]
-                            if 0.70 < center_x_rel < 0.81 and 0.20 < center_y_rel < 0.28:
-                                continue # No es un popup, es el temporizador del jefe
-                            
-                            # IGNORAR FALSO POSITIVO: Barra de pestañas del panel izquierdo
-                            # Las pestañas (espada, estrella, gráfico, etc.) están en [X: 0.0-0.30, Y: 0.0-0.08]
-                            if center_x_rel < 0.30 and center_y_rel < 0.08:
-                                continue # No es un popup, es un icono de pestaña
-                            
-                            # IGNORAR FALSO POSITIVO: Panel izquierdo completo (mercenarios, logros, etc.)
-                            # Los popups reales siempre aparecen en la zona central/derecha (X > 0.30)
-                            if center_x_rel < 0.30:
-                                continue # No es un popup, es un elemento del panel lateral
-                                
-                            return (center_x_rel, center_y_rel)
+            # El botón de cerrar no es minúsculo ni gigante (hasta el 2 % de la pantalla)
+            if not (px_area(150, h_frame, w_frame) < area < (h_frame * w_frame * 0.02)):
+                continue
+            x, y, w, h = cv2.boundingRect(c)
+            aspect_ratio = float(w) / max(1, h)
+            # Debe ser más o menos cuadrado (la base de la X es un círculo)
+            if not (0.7 < aspect_ratio < 1.3):
+                continue
+            center = ((x + w / 2.0) / w_frame, (y + h / 2.0) / h_frame)
+            cand = {"center": center, "bbox": (x, y, w, h), "status": "ok"}
+            candidates.append(cand)
+
+            # Las X de popup están en la mitad superior de la pantalla
+            if center[1] >= 0.6:
+                cand["status"] = "abajo"
+                continue
+            if any(x0 <= center[0] <= x1 and y0 <= center[1] <= y1 for x0, x1, y0, y1 in self.POPUP_EXCLUDED_ZONES):
+                cand["status"] = "zona_fija"
+                continue
+            # Círculo relleno (~78 % de su caja) o cuadrado redondeado (~90-95 %); un anillo o una forma rara, mucho menos
+            fill = area / float(max(1, w * h))
+            if not (0.55 <= fill <= 0.96):
+                cand["status"] = f"no_circulo_{fill:.2f}"
+                continue
+            roi_hsv = hsv[y:y + h, x:x + w]
+            mask_white = cv2.inRange(roi_hsv, np.array([0, 0, 180], dtype=np.uint8), np.array([180, 80, 255], dtype=np.uint8))
+            white_pixels = cv2.countNonZero(mask_white)
+            # La X blanca ocupa entre el 5 % y el 45 % de la caja
+            if not ((w * h * 0.05) < white_pixels < (w * h * 0.45)):
+                cand["status"] = "blanco_fuera_de_rango"
+                continue
+            if not self._looks_like_x(mask_white):
+                cand["status"] = "no_es_x"
+                continue
+        return candidates
+
+    def detect_popup_close_button(self, frame_rgb: np.ndarray) -> Optional[Tuple[float, float]]:
+        """
+        Devuelve el centro relativo de la X de cierre de un popup, o None.
+        A3: antes valía cualquier mancha roja/naranja casi cuadrada con algo blanco (miles de clics
+        falsos en los logs). Ahora exige círculo + X de verdad y excluye las zonas con botones fijos.
+        El entorno además comprueba que siga en el mismo sitio en una segunda captura.
+        """
+        for cand in self.find_popup_close_candidates(frame_rgb):
+            if cand["status"] == "ok":
+                return cand["center"]
         return None
 
     def is_on_wrong_tab(self, frame_rgb: np.ndarray) -> bool:

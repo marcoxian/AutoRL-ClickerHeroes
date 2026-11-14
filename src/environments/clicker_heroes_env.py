@@ -212,14 +212,7 @@ class ClickerHeroesEnv(gym.Env):
 
         # 0. Detección y cierre automático de Popups (Ej: Reliquias o Anuncios)
         if not self.mock_mode and self.last_raw_rgb is not None:
-            close_btn = self.smart_vision.detect_popup_close_button(self.last_raw_rgb)
-            if close_btn is not None:
-                x_rel, y_rel = close_btn
-                self.input_controller.click(x_rel, y_rel, clicks=1)
-                self.last_event_msg = "🚨 [POPUP DETECTADO] Cerrando ventana emergente automáticamente"
-                time.sleep(0.5)
-                # Recapturar la pantalla limpia antes de continuar con la acción de la IA
-                self.last_raw_rgb = self.screen_capture.capture_raw_rgb()
+            self._close_popup_if_confirmed()
 
         # 0.05 Detección de pestaña incorrecta (Mercenarios, Logros, etc.)
         # Si la IA ha hecho clic en otra pestaña que no es la de Héroes, volvemos automáticamente.
@@ -662,6 +655,39 @@ class ClickerHeroesEnv(gym.Env):
         )
 
         return obs, reward, terminated, truncated, info
+
+    def _close_popup_if_confirmed(self) -> bool:
+        """
+        A3: cierra un popup solo si la X se ve en dos capturas seguidas en el mismo sitio (un popup
+        está quieto; monstruos, monedas y animaciones se mueven). Guarda una captura de cada clic
+        en logs/debug_captures/popup_click/ y, de vez en cuando, de los candidatos rechazados
+        (popup_rejected/), para revisarlos caso a caso.
+        """
+        candidates = self.smart_vision.find_popup_close_candidates(self.last_raw_rgb)
+        ok = [c for c in candidates if c["status"] == "ok"]
+        if not ok:
+            near_misses = [c for c in candidates if c["status"] not in ("abajo", "zona_fija")]
+            if near_misses and self.current_step % 25 == 0:
+                miss = near_misses[0]
+                save_debug_capture("popup_rejected", self.last_raw_rgb, note=miss["status"], mark_rel=miss["center"])
+            return False
+
+        first = ok[0]["center"]
+        time.sleep(0.15)
+        second_frame = self.screen_capture.capture_raw_rgb()
+        second = self.smart_vision.detect_popup_close_button(second_frame)
+        self.last_raw_rgb = second_frame
+        if second is None or abs(second[0] - first[0]) > 0.01 or abs(second[1] - first[1]) > 0.01:
+            save_debug_capture("popup_not_still", second_frame, note=f"{first[0]:.3f}_{first[1]:.3f}", mark_rel=first)
+            return False
+
+        save_debug_capture("popup_click", second_frame, note=f"{second[0]:.3f}_{second[1]:.3f}", mark_rel=second)
+        self.input_controller.click(second[0], second[1], clicks=1)
+        self.last_event_msg = f"🚨 [POPUP DETECTADO] Cerrando ventana emergente en ({second[0]:.3f}, {second[1]:.3f})"
+        time.sleep(0.5)
+        # Recapturar la pantalla limpia antes de continuar con la acción de la IA
+        self.last_raw_rgb = self.screen_capture.capture_raw_rgb()
+        return True
 
     def _confirm_ascension(self, attempts: int = 3, wait_s: float = 1.0) -> Tuple[bool, Optional[int]]:
         """
