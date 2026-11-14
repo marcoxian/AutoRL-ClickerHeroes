@@ -63,6 +63,9 @@ Fallos conocidos y su prioridad: `REVISION.md`.
 ## 5. Estado de Visión (OpenCV) y Optuna
 - **Extracción de Texto (Zona):** `EasyOCR` escala a `x2`. Crop ampliado a X relativa `[0.55, 0.92]` para acomodar números altos (Ej: 115). Usa `re.findall(r'\d+', text)` y toma el primer número.
 - **Detección de Monstruo Muerto:** Usa EasyOCR (un único lector compartido, `get_ocr_reader()` en `smart_vision.py`) para buscar las palabras clave "Muerto" o "Dead".
+  Una muerte (+5) se cuenta **una sola vez**, al reaparecer el monstruo: la vida a cero o el texto "Muerto" solo la dejan
+  pendiente, y se paga cuando la vida vuelve a estar llena (>= 0,85). Si no se vio el cero, cuenta un salto desde <= 0,35
+  hasta llena, salvo en zona de jefe. Ver `_detect_kill_on_respawn` en `reward_extractor.py`.
 - **Plantillas (Template Matching):** Implementado `cv2.matchTemplate` con threshold ajustado para localizar el color de los iconos cuadrados de habilidades (`.tempmediaStorage/debug_verified_h1_green.png`, etc.).
 - **Optuna Bayesiano:** Ajustes descubiertos por AutoRL para PPO actualmente cargados en `train_clicker_heroes_autorl.py`:
   - Valores del último modelo bueno: lr 0.00031, lote 32, filtros 32. `--resume` los lee del modelo guardado.

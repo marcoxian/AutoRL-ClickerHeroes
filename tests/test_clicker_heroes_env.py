@@ -67,8 +67,8 @@ class TestClickerHeroesPhase2(unittest.TestCase):
         self.assertLess(reward1, 0.0)  # Step penalty (-0.01)
 
         # Simular muerte de enemigo (HP pasa de 0.1 a 1.0 del nuevo enemigo)
-        extractor.last_hp = 0.1
-        extractor.mock_hp = 1.0
+        extractor.mock_hp = 0.1
+        extractor.simulate_mock_damage(0.15)  # muere y reaparece
         reward2, info2 = extractor.compute_reward(dummy_frame, action=0)
         self.assertGreater(reward2, 4.0)  # Kill reward (+5.0 - 0.01 = +4.99)
         self.assertTrue(info2["monster_killed"])
