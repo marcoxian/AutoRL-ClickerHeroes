@@ -223,6 +223,36 @@ class PeriodicCheckpointCallback(BaseCallback):
         return True
 
 
+DEFAULT_LR = 0.000593
+DEFAULT_BATCH_SIZE = 128
+DEFAULT_FILTERS = 16
+
+
+def read_saved_hyperparams(model_path: str) -> Dict[str, Any]:
+    """
+    Lee lr, tamaño de lote y filtros base de un modelo SB3 guardado (.zip) sin cargar los pesos.
+    Devuelve solo las claves que encuentre.
+    """
+    import zipfile
+    from stable_baselines3.common.save_util import json_to_data
+
+    zip_path = model_path if model_path.endswith(".zip") else model_path + ".zip"
+    if not os.path.exists(zip_path):
+        zip_path = model_path
+    with zipfile.ZipFile(zip_path) as archive:
+        data = json_to_data(archive.read("data").decode("utf-8"))
+
+    found: Dict[str, Any] = {}
+    if isinstance(data.get("learning_rate"), (int, float)):
+        found["lr"] = float(data["learning_rate"])
+    if isinstance(data.get("batch_size"), int):
+        found["batch_size"] = data["batch_size"]
+    extractor_kwargs = (data.get("policy_kwargs") or {}).get("features_extractor_kwargs") or {}
+    if "n_filters_base" in extractor_kwargs:
+        found["n_filters_base"] = int(extractor_kwargs["n_filters_base"])
+    return found
+
+
 def train_single_agent(
     algo: str,
     timesteps: int,
@@ -230,11 +260,44 @@ def train_single_agent(
     mock_mode: bool = True,
     resume: bool = False,
     checkpoint_freq: int = 5000,
-    lr: float = 0.000593,
-    batch_size: int = 128,
-    n_filters_base: int = 16,
+    lr: Optional[float] = None,
+    batch_size: Optional[int] = None,
+    n_filters_base: Optional[int] = None,
 ):
-    """Entrena un agente PPO o DQN de extremo a extremo en Clicker Heroes con checkpoints y soporte de reanudación."""
+    """
+    Entrena un agente PPO o DQN de extremo a extremo en Clicker Heroes con checkpoints y soporte de reanudación.
+    lr, batch_size y n_filters_base a None: al reanudar se leen del modelo guardado; si no, valores por defecto.
+    """
+    latest_checkpoint = os.path.join("models", "clicker_heroes_latest.zip")
+    latest_no_ext = os.path.join("models", "clicker_heroes_latest")
+
+    target_load = None
+    if resume:
+        candidate = save_path if os.path.exists(save_path + ".zip") or os.path.exists(save_path) else latest_checkpoint
+        if os.path.exists(candidate) or os.path.exists(candidate + ".zip"):
+            target_load = candidate
+        else:
+            print(f"⚠️ [AVISO] No se encontró checkpoint previo en '{candidate}'. Iniciando modelo nuevo...\n")
+
+    if target_load is not None:
+        saved = read_saved_hyperparams(target_load)
+        saved_filters = saved.get("n_filters_base")
+        if n_filters_base is not None and saved_filters is not None and n_filters_base != saved_filters:
+            print(f"❌ [ERROR] El modelo guardado usa --filters {saved_filters} y pediste {n_filters_base}. "
+                  f"No se puede reanudar con otra arquitectura. Quita --filters o usa {saved_filters}.")
+            return
+        for name, value, flag in (("lr", lr, "--lr"), ("batch_size", batch_size, "--batch-size")):
+            if value is not None and name in saved and value != saved[name]:
+                print(f"⚠️ [AVISO] {flag} {value} sustituye al valor guardado en el modelo ({saved[name]}).")
+        lr = lr if lr is not None else saved.get("lr", DEFAULT_LR)
+        batch_size = batch_size if batch_size is not None else saved.get("batch_size", DEFAULT_BATCH_SIZE)
+        n_filters_base = n_filters_base if n_filters_base is not None else (saved_filters or DEFAULT_FILTERS)
+        print(f"📂 [REANUDACIÓN] Hiperparámetros del modelo guardado: LR={lr:.6f} | Batch={batch_size} | Filters={n_filters_base}")
+    else:
+        lr = lr if lr is not None else DEFAULT_LR
+        batch_size = batch_size if batch_size is not None else DEFAULT_BATCH_SIZE
+        n_filters_base = n_filters_base if n_filters_base is not None else DEFAULT_FILTERS
+
     mode_str = "SIMULADO (Mock)" if mock_mode else "EN VIVO CON CONTROL DE RATON!"
     print(f"\n" + "=" * 70)
     print(f"🚀 [ENTRENAMIENTO REAL] Iniciando agente {algo} en modo {mode_str}")
@@ -253,9 +316,6 @@ def train_single_agent(
         print(e)
         return
 
-    latest_checkpoint = os.path.join("models", "clicker_heroes_latest.zip")
-    latest_no_ext = os.path.join("models", "clicker_heroes_latest")
-
     policy_kwargs = dict(
         features_extractor_class=CustomCNNFeatureExtractor,
         features_extractor_kwargs=dict(
@@ -266,18 +326,18 @@ def train_single_agent(
     )
 
     is_resumed = False
-    if resume:
-        target_load = save_path if os.path.exists(save_path + ".zip") or os.path.exists(save_path) else latest_checkpoint
-        if os.path.exists(target_load) or os.path.exists(target_load + ".zip"):
-            print(f"🔄 [REANUDACIÓN ACTIVA] Cargando checkpoint previo desde: {target_load}...")
+    if target_load is not None:
+        print(f"🔄 [REANUDACIÓN ACTIVA] Cargando checkpoint previo desde: {target_load}...")
+        try:
             if algo.upper() == "PPO":
                 model = PPO.load(target_load, env=env, learning_rate=lr, batch_size=batch_size, policy_kwargs=policy_kwargs, verbose=0)
             else:
                 model = DQN.load(target_load, env=env, learning_rate=lr, batch_size=batch_size, policy_kwargs=policy_kwargs, verbose=0)
-            is_resumed = True
-            print("✔ [CHECKPOINT CARGADO] Continuando entrenamiento desde los pesos previos.\n")
-        else:
-            print(f"⚠️ [AVISO] No se encontró checkpoint previo en '{target_load}'. Iniciando modelo nuevo...\n")
+        except Exception:
+            env.close()
+            raise
+        is_resumed = True
+        print("✔ [CHECKPOINT CARGADO] Continuando entrenamiento desde los pesos previos.\n")
 
     if not is_resumed:
         if algo.upper() == "PPO":
@@ -523,9 +583,9 @@ def main():
     parser.add_argument("--model-path", type=str, default="models/clicker_heroes_latest", help="Ruta del modelo guardado")
     parser.add_argument("--resume", action="store_true", help="Reanuda el entrenamiento desde el último checkpoint guardado")
     parser.add_argument("--checkpoint-freq", type=int, default=5000, help="Frecuencia de guardado de checkpoints (en pasos)")
-    parser.add_argument("--lr", type=float, default=0.000593, help="Tasa de aprendizaje (default: óptimo de Optuna 0.000593)")
-    parser.add_argument("--batch-size", type=int, default=128, help="Tamaño de lote (default: óptimo de Optuna 128)")
-    parser.add_argument("--filters", type=int, default=16, help="Filtros base CNN (default: óptimo de Optuna 16)")
+    parser.add_argument("--lr", type=float, default=None, help=f"Tasa de aprendizaje (con --resume: la del modelo guardado; si no: {DEFAULT_LR})")
+    parser.add_argument("--batch-size", type=int, default=None, help=f"Tamaño de lote (con --resume: el del modelo guardado; si no: {DEFAULT_BATCH_SIZE})")
+    parser.add_argument("--filters", type=int, default=None, help=f"Filtros base CNN (con --resume: los del modelo guardado; si no: {DEFAULT_FILTERS})")
     args = parser.parse_args()
 
     mock_mode = not args.live
