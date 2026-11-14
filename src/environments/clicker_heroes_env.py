@@ -13,6 +13,7 @@ from src.utils.input_controller import InputController
 from src.utils.reward_extractor import RewardExtractor
 from src.utils.smart_vision import SmartVisionController
 from src.utils.window_finder import find_game_window
+from src.utils.debug_captures import save_debug_capture
 
 
 class ClickerHeroesEnv(gym.Env):
@@ -90,6 +91,12 @@ class ClickerHeroesEnv(gym.Env):
         self.steps_fighting_current_boss = 0
         self.boss_fight_start_time = 0.0
         self.max_zone_steps = 300  # ~60 segundos en la misma zona
+        # M6: el premio por mejora crece con la profundidad del scroll, pero con tope
+        self.max_rewarded_scroll_depth = 3      # 1 + 1.5 * 3 = +5.5 como máximo
+        # M6: fracción mínima de píxeles del botón que deben cambiar para dar la compra por buena
+        # (antes bastaban 5 píxeles de 48.000). Sin calibrar con capturas reales: revisar
+        # logs/debug_captures/upgrade_check/ tras una sesión en vivo.
+        self.upgrade_min_changed_fraction = 0.003
         self.last_observation: Optional[np.ndarray] = None
         self.last_raw_rgb: Optional[np.ndarray] = None
         self.smart_vision = SmartVisionController()
@@ -141,7 +148,9 @@ class ClickerHeroesEnv(gym.Env):
         self.new_zone_candidate = None
         self.zone_advance_rewarded = False
         self.needs_to_press_a = False
-        self.scroll_depth = 0
+        # M6: en vivo la lista de héroes sigue donde estaba; volver a 0 haría pagar otra vez el mismo scroll
+        if self.mock_mode:
+            self.scroll_depth = 0
         self.reward_extractor.reset()
 
 
@@ -347,11 +356,14 @@ class ClickerHeroesEnv(gym.Env):
             roi_after_scroll = raw_rgb[y1:y2, x1:x2]
             
             if roi_before_scroll.size > 0 and roi_before_scroll.shape == roi_after_scroll.shape:
-                diff_scroll = cv2.absdiff(roi_before_scroll, roi_after_scroll)
-                changed_scroll = np.count_nonzero(diff_scroll > 15)
-                
-                if changed_scroll > 500: # El panel se ha movido (hay héroes nuevos)
-                    if actual_action_executed == InputController.ACTION_SCROLL_DOWN:
+                # M6: solo cuenta como scroll si el contenido se desplazó en la dirección pedida
+                # (antes bastaba con que cambiaran 500 píxeles: un botón que cambia de color valía).
+                shift = self.smart_vision.panel_vertical_shift(roi_before_scroll, roi_after_scroll)
+                wanted_down = actual_action_executed == InputController.ACTION_SCROLL_DOWN
+                moved = (shift > 0) if wanted_down else (shift < 0)
+
+                if moved:
+                    if wanted_down:
                         self.scroll_depth += 1
                         # Recompensa directa e inmediata por bajar (tope de seguridad para evitar farmeo infinito)
                         if self.scroll_depth < 15:
@@ -365,7 +377,7 @@ class ClickerHeroesEnv(gym.Env):
                 else:
                     # Chocó contra el fondo o el tope (no se movió nada)
                     blocked_action_penalty = -0.5
-                    if actual_action_executed == InputController.ACTION_SCROLL_DOWN:
+                    if wanted_down:
                         self.last_event_msg = f"🧱 [FONDO ALCANZADO] No se puede bajar más (-0.5 pts)"
                     else:
                         self.scroll_depth = 0
@@ -386,9 +398,14 @@ class ClickerHeroesEnv(gym.Env):
             h, w = raw_rgb.shape[:2]
             
             # Extraer un ROI amplio que cubra TODO el botón (el precio está en la parte inferior)
-            # El botón mide aprox 250x120 píxeles a resolución 2560x1440.
-            y1, y2 = max(0, abs_y - 80), min(h, abs_y + 80)
-            x1, x2 = max(0, abs_x - 150), min(w, abs_x + 150)
+            # El botón mide aprox 250x120 píxeles a 2560x1440: ±150 x ±80 allí, en proporción a la ventana (M11).
+            # clicked_coords son de pantalla: pasarlas a coordenadas de la captura
+            region = self.screen_capture.region
+            abs_x -= region.get("left", 0)
+            abs_y -= region.get("top", 0)
+            half_w, half_h = int(round(0.0586 * w)), int(round(0.0556 * h))
+            y1, y2 = max(0, abs_y - half_h), min(h, abs_y + half_h)
+            x1, x2 = max(0, abs_x - half_w), min(w, abs_x + half_w)
             
             roi_before = frame_before_action[y1:y2, x1:x2]
             roi_after = raw_rgb[y1:y2, x1:x2]
@@ -397,8 +414,18 @@ class ClickerHeroesEnv(gym.Env):
                 diff = cv2.absdiff(roi_before, roi_after)
                 # Contamos cuántos píxeles han cambiado significativamente (ignorando ruido leve)
                 changed_pixels = np.count_nonzero(diff > 15)
-                
-                if changed_pixels > 5:
+                changed_fraction = changed_pixels / float(diff.size)
+                purchase_ok = changed_fraction >= self.upgrade_min_changed_fraction
+                if not self.mock_mode:
+                    save_debug_capture(
+                        "upgrade_check",
+                        np.hstack([roi_before, roi_after]),
+                        note=f"{'ok' if purchase_ok else 'ignorado'}_{changed_fraction:.4f}",
+                        max_per_tag=100,
+                        scale=1.0,
+                    )
+
+                if purchase_ok:
                     real_upgrade_count = 1
                     
                     # Si el grifo está cerrado por llevar demasiado tiempo estancado en la misma zona, anular puntos por mejoras
@@ -407,14 +434,14 @@ class ClickerHeroesEnv(gym.Env):
                     else:
                         # Bonus multiplicador basado en la profundidad del scroll!
                         # Comprar en la superficie = +1.0 pts. Comprar a prof. 3 = +5.5 pts!
-                        upgrade_bonus_reward = 1.0 + (self.scroll_depth * 1.5)
+                        upgrade_bonus_reward = 1.0 + (min(self.scroll_depth, self.max_rewarded_scroll_depth) * 1.5)
                         
                     msg = f"🛒 [MEJORA HÉROE] +NV comprado (+{upgrade_bonus_reward:.1f} pts)"
                     if self.advance_locked:
                         msg += f" | Mejoras: {self.upgrades_purchased_since_retreat + 1}/5"
                     self.last_event_msg = msg
                 else:
-                    self.last_event_msg = f"⚠️ [CLIC IGNORADO] El precio no cambió (diff={changed_pixels}), clic no registrado."
+                    self.last_event_msg = f"⚠️ [CLIC IGNORADO] El precio no cambió (cambió {changed_fraction:.2%} del botón), clic no registrado."
 
         # B) Verificar compra de habilidad de héroe: Tick verde ✔ nuevo
         # Solo cuenta si de verdad hubo clic, y como máximo 1 por paso: un clic compra una sola

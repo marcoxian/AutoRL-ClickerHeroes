@@ -260,6 +260,48 @@ class SmartVisionController:
 
 
 
+    @staticmethod
+    def panel_vertical_shift(before_rgb: np.ndarray, after_rgb: np.ndarray,
+                             max_shift_rel: float = 0.6, min_gain: float = 0.3) -> int:
+        """
+        M6: ¿se desplazó verticalmente el contenido entre dos recortes del panel de héroes?
+        Busca el desplazamiento vertical s que mejor encaja after[y] con before[y + s].
+        Devuelve s en filas del recorte original (> 0: el contenido subió = scroll abajo;
+        < 0: scroll arriba) o 0 si no hay un desplazamiento claro. Un botón que solo cambia
+        de color no desplaza nada, así que da 0.
+        """
+        if before_rgb is None or after_rgb is None or before_rgb.shape != after_rgb.shape or before_rgb.size == 0:
+            return 0
+        h0 = before_rgb.shape[0]
+        # Reducir para que sea rápido (ancho 64) manteniendo la proporción
+        small_w = 64
+        small_h = max(8, int(round(h0 * small_w / float(before_rgb.shape[1]))))
+        g1 = cv2.resize(cv2.cvtColor(before_rgb, cv2.COLOR_RGB2GRAY), (small_w, small_h), interpolation=cv2.INTER_AREA).astype(np.float32)
+        g2 = cv2.resize(cv2.cvtColor(after_rgb, cv2.COLOR_RGB2GRAY), (small_w, small_h), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+        def cost(shift: int) -> float:
+            if shift >= 0:
+                a, b = g1[shift:], g2[:small_h - shift]
+            else:
+                a, b = g1[:small_h + shift], g2[-shift:]
+            return float(np.mean(np.abs(a - b)))
+
+        base = cost(0)
+        if base < 1.0:  # imagen prácticamente igual
+            return 0
+        max_shift = int(small_h * max_shift_rel)
+        best_shift, best_cost = 0, base
+        for shift in range(-max_shift, max_shift + 1):
+            if shift == 0:
+                continue
+            c = cost(shift)
+            if c < best_cost:
+                best_shift, best_cost = shift, c
+        min_shift = max(2, int(0.02 * small_h))
+        if abs(best_shift) < min_shift or best_cost > base * (1.0 - min_gain):
+            return 0
+        return int(round(best_shift * h0 / float(small_h)))
+
     def detect_boss_timer(self, frame_rgb: np.ndarray) -> bool:
         """
         Detecta mediante OpenCV si el indicador de tiempo del Boss (reloj + texto "XX.X s")
