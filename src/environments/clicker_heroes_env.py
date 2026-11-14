@@ -110,6 +110,11 @@ class ClickerHeroesEnv(gym.Env):
         self.zone_advance_rewarded: bool = False  # Evita doble recompensa por el mismo avance
         self.needs_to_press_a: bool = False  # Flag estricto que indica si la bota se ha apagado y necesita reactivarse
         self.global_steps_stuck: int = 0  # Steps since max zone was reached
+        # M9: la "pestaña incorrecta" debe verse varios pasos seguidos, y tras actuar se espera
+        self.wrong_tab_streak: int = 0
+        self.wrong_tab_cooldown: int = 0
+        self.wrong_tab_needed_streak: int = 3
+        self.wrong_tab_cooldown_steps: int = 30
 
 
     def reset(
@@ -219,9 +224,19 @@ class ClickerHeroesEnv(gym.Env):
         # 0.05 Detección de pestaña incorrecta (Mercenarios, Logros, etc.)
         # Si la IA ha hecho clic en otra pestaña que no es la de Héroes, volvemos automáticamente.
         if not self.mock_mode and self.last_raw_rgb is not None:
-            if self.smart_vision.is_on_wrong_tab(self.last_raw_rgb):
+            if self.wrong_tab_cooldown > 0:
+                self.wrong_tab_cooldown -= 1
+            elif self.smart_vision.is_on_wrong_tab(self.last_raw_rgb):
+                self.wrong_tab_streak += 1
+            else:
+                self.wrong_tab_streak = 0
+
+            if self.wrong_tab_streak >= self.wrong_tab_needed_streak:
+                save_debug_capture("wrong_tab", self.last_raw_rgb, note="antes_del_clic")
                 # Clic en la primera pestaña (icono de espada = Héroes) en la esquina superior izquierda
                 self.input_controller.click(0.025, 0.055, clicks=1)
+                self.wrong_tab_streak = 0
+                self.wrong_tab_cooldown = self.wrong_tab_cooldown_steps
                 self.last_event_msg = "🔀 [PESTAÑA INCORRECTA] Volviendo a la pestaña de Héroes automáticamente"
                 print(f"\n{self.last_event_msg}\n")
                 time.sleep(0.3)

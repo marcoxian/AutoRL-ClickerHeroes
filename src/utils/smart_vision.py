@@ -115,6 +115,41 @@ class SmartVisionController:
         buyable_centers.sort(key=lambda item: item[1])
         return buyable_centers
 
+    def detect_grey_upgrade_buttons(self, frame_rgb: np.ndarray) -> List[Tuple[float, float]]:
+        """
+        Botones +NV grises (no comprables por falta de oro) en la columna de botones de héroe.
+        Devuelve centros relativos ordenados de arriba abajo. Exige forma de botón (más ancho
+        que alto) para no tomar cualquier mancha gris del fondo.
+        """
+        if frame_rgb is None or frame_rgb.size == 0:
+            return []
+        if frame_rgb.ndim == 3 and frame_rgb.shape[0] in (1, 3, 4):
+            frame_rgb = np.transpose(frame_rgb, (1, 2, 0))
+
+        h, w = frame_rgb.shape[:2]
+        y_min, y_max = int(h * 0.38), int(h * 0.98)
+        x_min, x_max = int(w * 0.03), int(w * 0.16)
+        hero_btn_col = frame_rgb[y_min:y_max, x_min:x_max]
+        if hero_btn_col.size == 0:
+            return []
+
+        hsv = cv2.cvtColor(hero_btn_col, cv2.COLOR_RGB2HSV)
+        # Los botones grises tienen saturación baja y valor medio/bajo
+        mask_grey = cv2.inRange(hsv, np.array([0, 0, 40]), np.array([180, 60, 160]))
+        mask_cleaned = cv2.morphologyEx(mask_grey, cv2.MORPH_CLOSE, button_kernel(w))
+        contours, _ = cv2.findContours(mask_cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+        centers = []
+        for cnt in contours:
+            if cv2.contourArea(cnt) <= px_area(800, h, w):
+                continue
+            x, y, bw, bh = cv2.boundingRect(cnt)
+            # Ignorar botones cortados por el borde del scroll; el botón (~250x120) es más ancho que alto
+            if float(bh) / h > 0.065 and 1.2 <= float(bw) / max(1, bh) <= 4.0:
+                centers.append((float(x_min + x + bw / 2.0) / w, float(y_min + y + bh / 2.0) / h))
+        centers.sort(key=lambda item: item[1])
+        return centers
+
     def detect_hero_skills_detailed(self, frame_rgb: np.ndarray) -> List[Dict[str, Any]]:
         """
         Analiza con OpenCV todos los slots de habilidades visibles de los héroes y clasifica su estado:
@@ -582,9 +617,12 @@ class SmartVisionController:
         green_pixels = cv2.countNonZero(mask_green)
         
         total_interactive_pixels = blue_pixels + green_pixels
-        
-        # Si hay muy pocos píxeles azules/verdes en la zona de botones, estamos en la pestaña incorrecta
-        # Un solo botón +NV tiene al menos ~200 píxeles azules
-        return total_interactive_pixels < px_area(50, h, w)
+
+        # Hay botones azules/verdes: es la pestaña de Héroes
+        if total_interactive_pixels >= px_area(50, h, w):
+            return False
+        # M9: sin oro todos los botones +NV están grises, pero siguen ahí. Si se ven, es la pestaña
+        # de Héroes (antes esto se tomaba por "pestaña incorrecta" y se hacía un clic en cada paso).
+        return len(self.detect_grey_upgrade_buttons(frame_rgb)) == 0
 
 
