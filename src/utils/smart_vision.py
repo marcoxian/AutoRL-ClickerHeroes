@@ -150,6 +150,54 @@ class SmartVisionController:
         centers.sort(key=lambda item: item[1])
         return centers
 
+    HERO_ROW_SPACING = 0.14                      # distancia vertical entre tarjetas de héroe
+    DEFAULT_HERO_ROWS = [0.455, 0.595, 0.735, 0.875]  # sin scroll, si no se ve ningún botón
+
+    def hero_rows_y(self, frame_rgb: np.ndarray) -> List[float]:
+        """
+        A9: posiciones Y de las filas de héroe con un ancla ESTABLE.
+        Antes el ancla era el primer botón azul o, si no había, el primer contorno gris sin ordenar:
+        al gastar oro los botones pasan de azul a gris, el ancla saltaba y con ella toda la rejilla,
+        y el conteo de habilidades compradas cambiaba sin que se comprara nada.
+        Ahora se juntan todos los botones +NV (azules y grises) y se elige como ancla el que está
+        alineado (en la rejilla de 0.14) con más botones; a igualdad, el de más arriba. Mientras los
+        botones sigan en su sitio, la rejilla es la misma aunque cambien de color.
+        """
+        buttons = sorted(
+            [c[1] for c in self.detect_buyable_upgrade_buttons(frame_rgb)]
+            + [c[1] for c in self.detect_grey_upgrade_buttons(frame_rgb)]
+        )
+        if not buttons:
+            return list(self.DEFAULT_HERO_ROWS)
+
+        spacing = self.HERO_ROW_SPACING
+
+        def support(y_ref: float) -> int:
+            count = 0
+            for y in buttons:
+                k = (y - y_ref) / spacing
+                if abs(k - round(k)) < 0.15:  # a menos de ~0.02 de una fila de la rejilla
+                    count += 1
+            return count
+
+        ref_y = max(buttons, key=lambda y: (support(y), -y))
+        # Afinar con la media de los botones alineados (quita el ruido de un solo botón)
+        aligned = [y - round((y - ref_y) / spacing) * spacing for y in buttons
+                   if abs((y - ref_y) / spacing - round((y - ref_y) / spacing)) < 0.15]
+        ref_y = float(np.mean(aligned))
+
+        rows = []
+        y = ref_y
+        while y > 0.40:
+            rows.append(y)
+            y -= spacing
+        y = ref_y + spacing
+        while y < 0.95:
+            rows.append(y)
+            y += spacing
+        rows.sort()
+        return rows
+
     def detect_hero_skills_detailed(self, frame_rgb: np.ndarray) -> List[Dict[str, Any]]:
         """
         Analiza con OpenCV todos los slots de habilidades visibles de los héroes y clasifica su estado:
@@ -166,54 +214,7 @@ class SmartVisionController:
 
         h, w = frame_rgb.shape[:2]
 
-        # Posiciones Y base de las 4 tarjetas de héroe visibles por defecto (sin scroll)
-        hero_rows_y = [0.455, 0.595, 0.735, 0.875]
-        ref_y = None
-
-        # 1. Intentar encontrar botones +NV azules (comprables)
-        buyable_btns = self.detect_buyable_upgrade_buttons(frame_rgb)
-        if buyable_btns:
-            ref_y = buyable_btns[0][1]
-        else:
-            # 2. Si no hay botones azules, buscar los grises (bloqueados) para usarlos como ancla
-            h, w = frame_rgb.shape[:2]
-            y_min, y_max = int(h * 0.38), int(h * 0.98)
-            x_min, x_max = int(w * 0.03), int(w * 0.16)
-            hero_btn_col = frame_rgb[y_min:y_max, x_min:x_max]
-            
-            if hero_btn_col.size > 0:
-                hsv = cv2.cvtColor(hero_btn_col, cv2.COLOR_RGB2HSV)
-                # Los botones grises tienen saturación baja y valor medio/bajo
-                mask_grey = cv2.inRange(hsv, np.array([0, 0, 40]), np.array([180, 60, 160]))
-                mask_cleaned = cv2.morphologyEx(mask_grey, cv2.MORPH_CLOSE, button_kernel(w))
-                contours, _ = cv2.findContours(mask_cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-                for cnt in contours:
-                    if cv2.contourArea(cnt) > px_area(800, h, w):
-                        x, y, bw, bh = cv2.boundingRect(cnt)
-                        # Ignorar botones cortados por el borde del scroll
-                        if float(bh) / h > 0.065:
-                            ref_y = float(y_min + y + bh / 2.0) / h
-                            break
-        
-        # 3. Si hemos encontrado un ancla (azul o gris), extrapolamos todas las filas perfectamente alineadas
-        if ref_y is not None:
-            inferred_rows = []
-            
-            # Hacia arriba
-            y = ref_y
-            while y > 0.40:
-                inferred_rows.append(y)
-                y -= 0.14
-            
-            # Hacia abajo
-            y = ref_y + 0.14
-            while y < 0.95:
-                inferred_rows.append(y)
-                y += 0.14
-                
-            inferred_rows.sort()
-            hero_rows_y = inferred_rows
+        hero_rows_y = self.hero_rows_y(frame_rgb)
 
         # Las habilidades de los héroes están separadas horizontalmente por ~0.030
         # Expandido a 7 slots (algunos héroes como Cira tienen 7 habilidades)
