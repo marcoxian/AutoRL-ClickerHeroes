@@ -138,11 +138,8 @@ class RewardExtractor:
         if len(self.last_actions) > 8:
             self.last_actions.pop(0)
 
-        # 2. CANDADO ANTI-OSCILACIÓN: Penalización de -3.0 por bucles repetitivos entre flechas (4, 5) y otras acciones
-        if len(self.last_actions) >= 4:
-            pattern = self.last_actions[-4:]
-            if pattern in ([4, 5, 4, 5], [5, 4, 5, 4], [4, 3, 5, 3], [5, 3, 4, 3], [3, 4, 3, 5]):
-                reward -= 3.0  # Penalización severa por intentar explotar bucles de zona
+        # 2. (Candado anti-oscilación eliminado: usaba números de acción antiguos. Ahora la acción 4 es
+        #    'avanzar' y la 5 'scroll abajo'; ya no hay flecha izquierda, así que no existe ese bucle.)
 
         # 3. CAMBIO DE ZONA (Acciones 4 ó 5)
         if zone_changed:
