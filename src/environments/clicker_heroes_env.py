@@ -465,13 +465,14 @@ class ClickerHeroesEnv(gym.Env):
                     if is_plausible_jump:
                         if detected_zone > self.current_zone:
                             # Actualizar zona interna pero NO dar recompensa todavía
+                            boss_steps_before_reset = self.steps_fighting_current_boss
                             self.steps_in_current_zone = 0
                             self.steps_fighting_current_boss = 0
                             self.boss_fight_start_time = 0.0
 
                             # ¿Es una zona NUEVA RÉCORD que nunca se ha alcanzado?
                             if detected_zone > self.max_zone_reached:
-                                is_boss_defeat = ((detected_zone - 1) % 5 == 0) or (self.steps_fighting_current_boss > 0)
+                                is_boss_defeat = ((detected_zone - 1) % 5 == 0) or (boss_steps_before_reset > 0)
                                 advance_bonus_reward += 200.0 if is_boss_defeat else 20.0
                                 
                                 self.max_zone_reached = detected_zone
