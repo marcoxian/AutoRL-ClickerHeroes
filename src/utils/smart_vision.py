@@ -34,6 +34,27 @@ def warn_ocr_failure_once(exc):
         _OCR_WARNED = True
         print(f"⚠️ [OCR] EasyOCR falla y se desactiva la lectura de texto: {type(exc).__name__}: {exc}")
 
+# --- M11: umbrales de píxeles proporcionales al tamaño de la ventana ---
+# Todos los conteos de píxeles se ajustaron a 2560x1440. A ese tamaño estas funciones devuelven
+# exactamente el valor original; con otra ventana se escalan en proporción.
+REF_W, REF_H = 2560, 1440
+
+
+def px_area(count: float, h: int, w: int) -> float:
+    """Conteo de píxeles (área) ajustado a 2560x1440, escalado al fotograma de h x w."""
+    return count * (h * w) / float(REF_W * REF_H)
+
+
+def px_len(length: int, w: int) -> int:
+    """Longitud en píxeles ajustada a 2560 de ancho, escalada al ancho w (mínimo 1)."""
+    return max(1, int(round(length * w / float(REF_W))))
+
+
+def button_kernel(w: int):
+    """Núcleo de cierre morfológico para los botones +NV (15x10 a 2560 de ancho)."""
+    return cv2.getStructuringElement(cv2.MORPH_RECT, (px_len(15, w), px_len(10, w)))
+
+
 class SmartVisionController:
     """
     Controlador de Visión Computacional Avanzada.
@@ -75,15 +96,15 @@ class SmartVisionController:
         hsv = cv2.cvtColor(hero_btn_col, cv2.COLOR_RGB2HSV)
         mask = cv2.inRange(hsv, self.LOWER_BLUE, self.UPPER_BLUE)
 
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 10))
-        mask_cleaned = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        mask_cleaned = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, button_kernel(w))
 
         contours, _ = cv2.findContours(mask_cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
+        min_area = px_area(800, h, w)
         buyable_centers = []
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            if area > 800:
+            if area > min_area:
                 x, y, bw, bh = cv2.boundingRect(cnt)
                 # Ignorar botones cortados por los bordes superior/inferior del scroll (altura relativa < 0.065)
                 if float(bh) / h > 0.065:
@@ -129,12 +150,11 @@ class SmartVisionController:
                 hsv = cv2.cvtColor(hero_btn_col, cv2.COLOR_RGB2HSV)
                 # Los botones grises tienen saturación baja y valor medio/bajo
                 mask_grey = cv2.inRange(hsv, np.array([0, 0, 40]), np.array([180, 60, 160]))
-                kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 10))
-                mask_cleaned = cv2.morphologyEx(mask_grey, cv2.MORPH_CLOSE, kernel)
+                mask_cleaned = cv2.morphologyEx(mask_grey, cv2.MORPH_CLOSE, button_kernel(w))
                 contours, _ = cv2.findContours(mask_cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                
+
                 for cnt in contours:
-                    if cv2.contourArea(cnt) > 800:
+                    if cv2.contourArea(cnt) > px_area(800, h, w):
                         x, y, bw, bh = cv2.boundingRect(cnt)
                         # Ignorar botones cortados por el borde del scroll
                         if float(bh) / h > 0.065:
@@ -164,6 +184,9 @@ class SmartVisionController:
         # Expandido a 7 slots (algunos héroes como Cira tienen 7 habilidades)
         skill_x_offsets = [0.168, 0.198, 0.228, 0.258, 0.288, 0.318, 0.348]
         results = []
+        min_edges = px_area(18, h, w)
+        min_green = px_area(10, h, w)
+        min_gold = px_area(25, h, w)
 
         for row_y in hero_rows_y:
             skill_y = row_y + 0.038
@@ -186,7 +209,7 @@ class SmartVisionController:
                 std_val = float(np.std(gray))
 
                 # Si es pergamino liso beige uniforme sin bordes ni marco, no hay habilidad
-                if edge_pixels < 18 and std_val < 18.0:
+                if edge_pixels < min_edges and std_val < 18.0:
                     continue
 
                 hsv = cv2.cvtColor(slot_roi, cv2.COLOR_RGB2HSV)
@@ -201,7 +224,7 @@ class SmartVisionController:
                 mask_green = cv2.inRange(hsv_top_left, np.array([50, 150, 150]), np.array([85, 255, 255]))
                 green_pixels = cv2.countNonZero(mask_green)
 
-                if green_pixels > 10:
+                if green_pixels > min_green:
                     results.append({"coords": (sx, skill_y), "status": "COMPRADA"})
                     continue
 
@@ -211,7 +234,7 @@ class SmartVisionController:
 
                 # Eliminamos la restricción de `mean_v > 90` porque algunos iconos son oscuros de por sí (ej. escudo de León)
                 # Si tiene suficientes píxeles dorados puros en el marco, es comprable 100%.
-                if gold_pixels > 25:
+                if gold_pixels > min_gold:
                     results.append({"coords": (sx, skill_y), "status": "COMPRABLE"})
                     continue
 
@@ -337,7 +360,7 @@ class SmartVisionController:
 
         active_timer_pixels = cv2.countNonZero(mask_red) + cv2.countNonZero(mask_white)
         # Requiere al menos 90 píxeles activos combinados en la zona estricta del reloj
-        return active_timer_pixels > 90
+        return active_timer_pixels > px_area(90, h, w)
 
     def detect_zone_number_from_screen(self, frame_rgb: np.ndarray) -> Optional[int]:
         """
@@ -450,7 +473,7 @@ class SmartVisionController:
         mask_red = cv2.inRange(hsv, lower_red1, upper_red1) | cv2.inRange(hsv, lower_red2, upper_red2)
         red_pixels = cv2.countNonZero(mask_red)
         # Si vemos bastantes píxeles rojos en esa zona exacta, la bota está apagada
-        return red_pixels > 30
+        return red_pixels > px_area(30, h, w)
 
     def detect_popup_close_button(self, frame_rgb: np.ndarray) -> Optional[Tuple[float, float]]:
         """
@@ -480,7 +503,7 @@ class SmartVisionController:
         for c in contours:
             area = cv2.contourArea(c)
             # El botón de cerrar no es minúsculo ni gigante (entre 0.05% y 2% de la pantalla)
-            if 150 < area < (h_frame * w_frame * 0.02):
+            if px_area(150, h_frame, w_frame) < area < (h_frame * w_frame * 0.02):
                 x, y, w, h = cv2.boundingRect(c)
                 aspect_ratio = float(w) / max(1, h)
                 
@@ -562,6 +585,6 @@ class SmartVisionController:
         
         # Si hay muy pocos píxeles azules/verdes en la zona de botones, estamos en la pestaña incorrecta
         # Un solo botón +NV tiene al menos ~200 píxeles azules
-        return total_interactive_pixels < 50
+        return total_interactive_pixels < px_area(50, h, w)
 
 

@@ -5,7 +5,7 @@ Uses OpenCV HSV color filtering and ROI analysis to extract HP bars, kill signal
 from typing import Dict, List, Tuple, Any
 import cv2
 import numpy as np
-from src.utils.smart_vision import get_ocr_reader, warn_ocr_failure_once
+from src.utils.smart_vision import get_ocr_reader, warn_ocr_failure_once, px_area
 
 
 class RewardExtractor:
@@ -78,7 +78,7 @@ class RewardExtractor:
         empty_pixels = cv2.countNonZero(empty_mask)
 
         bar_pixels = fill_pixels + empty_pixels
-        if bar_pixels < 50:
+        if bar_pixels < px_area(50, h, w):
             return 1.0  # Fallback si no se detecta la barra
 
         hp_ratio = fill_pixels / float(bar_pixels)
