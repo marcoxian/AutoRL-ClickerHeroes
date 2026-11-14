@@ -421,13 +421,14 @@ class ClickerHeroesEnv(gym.Env):
                     self.last_event_msg = f"⚠️ [CLIC IGNORADO] El precio no cambió (diff={changed_pixels}), clic no registrado."
 
         # B) Verificar compra de habilidad de héroe: Tick verde ✔ nuevo
-        if actual_action_executed == InputController.ACTION_SMART_HERO_SKILLS:
+        # Solo cuenta si de verdad hubo clic, y como máximo 1 por paso: un clic compra una sola
+        # habilidad, así que un salto mayor del conteo es ruido de la detección.
+        if actual_action_executed == InputController.ACTION_SMART_HERO_SKILLS and clicked_coords is not None:
             skills_bought_after = self.smart_vision.count_bought_hero_skills(raw_rgb)
             if skills_bought_after > skills_bought_before:
-                new_skills = skills_bought_after - skills_bought_before
-                real_upgrade_count = new_skills
-                upgrade_bonus_reward = 10.0 * new_skills
-                self.last_event_msg = f"🌟 [HABILIDAD HÉROE] ¡Desbloqueada {new_skills} habilidad(es) (+{upgrade_bonus_reward:.1f} pts)!"
+                real_upgrade_count = 1
+                upgrade_bonus_reward = 10.0
+                self.last_event_msg = f"🌟 [HABILIDAD HÉROE] ¡Habilidad desbloqueada (+{upgrade_bonus_reward:.1f} pts)!"
 
         if real_upgrade_count > 0:
             self.upgrades_purchased_since_retreat += real_upgrade_count
