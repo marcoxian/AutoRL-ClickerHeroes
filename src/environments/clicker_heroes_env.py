@@ -177,13 +177,14 @@ class ClickerHeroesEnv(gym.Env):
             "advance_locked": self.advance_locked,
         }
 
-        # Al iniciar un episodio, nos aseguramos de pulsar 'a' para activar la progresión automática
-        if not self.mock_mode:
-            try:
-                import pydirectinput
-                pydirectinput.press('a')
-            except Exception:
-                pass
+        # La tecla 'a' es un conmutador: solo se pulsa si la bota está APAGADA en pantalla.
+        # Si el candado está activo (se perdió contra un jefe), no se enciende aquí: la IA debe
+        # comprar 5 mejoras y pulsarla ella misma con la acción 4.
+        if not self.mock_mode and self.smart_vision.is_auto_progression_off(raw_rgb):
+            if self.advance_locked:
+                self.needs_to_press_a = True
+            else:
+                self.input_controller.execute_action(InputController.ACTION_NEXT_ZONE_PROGRESS, frame_rgb=raw_rgb)
 
         return obs, info
 
@@ -518,7 +519,11 @@ class ClickerHeroesEnv(gym.Env):
         is_progression_off = False
         if not self.mock_mode and self.last_raw_rgb is not None:
             is_progression_off = self.smart_vision.is_auto_progression_off(self.last_raw_rgb)
-            
+            # Si la bota se ve apagada, la acción 4 debe poder encenderla. No se marca en el mismo
+            # paso en que se acaba de pulsar 'a': la captura puede ser anterior al cambio de icono.
+            if is_progression_off and actual_action_executed != InputController.ACTION_NEXT_ZONE_PROGRESS:
+                self.needs_to_press_a = True
+
         if not self.advance_locked and (self.current_zone < self.max_zone_reached or is_progression_off):
             cap_damage_reward = True
             
