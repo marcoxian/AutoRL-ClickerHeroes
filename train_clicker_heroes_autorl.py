@@ -597,9 +597,17 @@ def main():
     parser.add_argument("--lr", type=float, default=None, help=f"Tasa de aprendizaje (con --resume: la del modelo guardado; si no: {DEFAULT_LR})")
     parser.add_argument("--batch-size", type=int, default=None, help=f"Tamaño de lote (con --resume: el del modelo guardado; si no: {DEFAULT_BATCH_SIZE})")
     parser.add_argument("--filters", type=int, default=None, help=f"Filtros base CNN (con --resume: los del modelo guardado; si no: {DEFAULT_FILTERS})")
+    parser.add_argument("--yes", action="store_true", help="Salta la confirmación de 'tune --live' (sustituye la partida actual)")
     args = parser.parse_args()
 
     mock_mode = not args.live
+
+    if args.mode == "tune" and args.live and not args.yes:
+        print("⚠️ 'tune --live' IMPORTA models/base_save.txt en CADA ensayo: se SUSTITUYE la partida actual del juego")
+        print("   y se cambia el portapapeles. Se perderá el progreso que tengas ahora.")
+        if input("   Escribe SI para continuar: ").strip().upper() != "SI":
+            print("Cancelado. No se ha tocado nada.")
+            sys.exit(0)
 
     try:
         if args.mode == "tune":
