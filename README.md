@@ -18,7 +18,7 @@ Pantalla del Juego → OpenCV (Visión) → Red Neuronal CNN → Acción (clic/t
 2. **Visión por computador** con `OpenCV`: detecta botones comprables, nivel actual (OCR), barras de vida de jefes, popups, y estado de la interfaz
 3. **Red Neuronal Convolucional** (CNN) procesa la imagen reducida a 84×84 píxeles
 4. **PPO** (Proximal Policy Optimization) decide qué acción ejecutar entre 8 posibles
-5. **Recompensa** basada en progresión real: avanzar zonas (+20 pts), derrotar jefes (+100 pts), comprar mejoras (+1-5.5 pts)
+5. **Recompensa** basada en progresión real: avanzar zonas (+20 pts), derrotar jefes (+200 pts), comprar mejoras (+1-5.5 pts)
 6. **Control de periféricos** con `pydirectinput` (DirectX) para evadir sistemas anti-bot
 
 ## 🏗️ Arquitectura del Proyecto
