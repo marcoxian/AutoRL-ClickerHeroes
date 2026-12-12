@@ -1,0 +1,123 @@
+"""
+Entorno Gymnasium sobre el simulador.
+
+La IA ve números (no imagen) y decide todo. Comprar, ascender y cambiar el avance no gastan tiempo de juego;
+solo las acciones de luchar. El episodio acaba al agotar las horas de juego.
+
+Premio: +1 por cada zona nueva por encima del récord. Nada más.
+
+`almas_inicio`: si es mayor que 0, la mitad de las partidas empiezan con entre 1 y ese número de almas,
+para que la IA vea cuánto ayudan las almas aunque aún no sepa ascender.
+"""
+from typing import Optional
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from src.simulator import datos
+from src.simulator.juego import Juego, es_jefe
+
+N = len(datos.HEROES)
+CANTIDADES = (1, 10, 100)
+# Primero las compras de niveles: acción = posición de la cantidad * N + héroe
+COMPRAR_MEJORAS = len(CANTIDADES) * N
+LUCHAR_CORTO = COMPRAR_MEJORAS + 1
+LUCHAR_LARGO = COMPRAR_MEJORAS + 2
+ALTERNAR_AVANCE = COMPRAR_MEJORAS + 3
+ASCENDER = COMPRAR_MEJORAS + 4
+
+
+class ClickerSimEnv(gym.Env):
+    def __init__(self, horas_de_juego: float = 24.0, max_decisiones: int = 50_000, almas_inicio: int = 0):
+        super().__init__()
+        self.almas_inicio_max = almas_inicio
+        self.almas_inicio = 0
+        self.segundos_limite = horas_de_juego * 3600
+        self.max_decisiones = max_decisiones
+        self.action_space = spaces.Discrete(ASCENDER + 1)
+        self.observation_space = spaces.Box(-np.inf, np.inf, shape=(2 * N + 13,), dtype=np.float32)
+        self.juego = Juego()
+        self.decisiones = 0
+
+    def reset(self, *, seed: Optional[int] = None, options: Optional[dict] = None):
+        super().reset(seed=seed)
+        self.juego = Juego()
+        self.decisiones = 0
+        self.almas_inicio = 0
+        if self.almas_inicio_max > 0 and self.np_random.random() < 0.5:
+            self.almas_inicio = int(self.np_random.integers(1, self.almas_inicio_max + 1))
+            self.juego.almas = self.almas_inicio
+        return self._observar(), self._info()
+
+    def action_masks(self) -> np.ndarray:
+        """Qué acciones se pueden usar ahora (lo usa MaskablePPO)."""
+        j = self.juego
+        mascara = np.ones(self.action_space.n, dtype=bool)
+        for c, cantidad in enumerate(CANTIDADES):
+            for i in range(N):
+                mascara[c * N + i] = j.coste(i, cantidad) <= j.oro
+        mejoras = j.mejoras_disponibles()
+        mascara[COMPRAR_MEJORAS] = bool(mejoras) and mejoras[0][0] <= j.oro
+        mascara[ASCENDER] = j.puede_ascender()
+        return mascara
+
+    def step(self, action: int):
+        j = self.juego
+        record_antes = j.record
+        action = int(action)
+        if 0 <= action < COMPRAR_MEJORAS:
+            j.comprar(action % N, CANTIDADES[action // N])
+        elif action == COMPRAR_MEJORAS:
+            j.comprar_mejoras()
+        elif action == LUCHAR_CORTO:
+            j.luchar(min(1.0, self.segundos_limite - j.segundos))
+        elif action == LUCHAR_LARGO:
+            j.luchar(min(30.0, self.segundos_limite - j.segundos))
+        elif action == ALTERNAR_AVANCE:
+            j.alternar_avance()
+        elif action == ASCENDER:
+            j.ascender()
+        else:
+            raise ValueError(f"Acción no válida: {action}")
+
+        self.decisiones += 1
+        premio = float(j.record - record_antes)
+        terminado = j.segundos >= self.segundos_limite - 1e-6
+        cortado = not terminado and self.decisiones >= self.max_decisiones
+        return self._observar(), premio, terminado, cortado, self._info()
+
+    def _observar(self) -> np.ndarray:
+        j = self.juego
+        log = np.log1p
+        heroes = [n / 200 for n in j.niveles]
+        # Cuánto falta para poder pagar cada héroe (negativo = alcanza)
+        precios = [(log(j.coste(i)) - log(j.oro)) / 20 for i in range(N)]
+        mejoras = j.mejoras_disponibles()
+        resto = [
+            (log(mejoras[0][0]) - log(j.oro)) / 20 if mejoras else 1.0,
+            float(j.tiene_ascension),
+            log(j.oro) / 50,
+            log(j.dps_total()) / 50,
+            log(j.vida_restante) / 50,
+            j.zona / 200,
+            j.record / 200,
+            (j.muertes_en_zona / datos.MONSTRUOS_POR_ZONA),
+            float(es_jefe(j.zona)),
+            float(j.avanzar_activado),
+            log(j.almas) / 10,
+            log(j.almas_pendientes()) / 10,
+            1.0 - j.segundos / self.segundos_limite,
+        ]
+        return np.array(heroes + precios + resto, dtype=np.float32)
+
+    def _info(self) -> dict:
+        j = self.juego
+        return {
+            "zona": j.zona,
+            "record": j.record,
+            "almas": j.almas,
+            "ascensiones": j.ascensiones,
+            "horas": j.segundos / 3600,
+            "almas_inicio": self.almas_inicio,
+        }

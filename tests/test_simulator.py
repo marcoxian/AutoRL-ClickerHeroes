@@ -1,0 +1,231 @@
+import importlib.util
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from gymnasium.utils.env_checker import check_env
+
+from src.simulator import datos, diario, entorno, reglas
+from src.simulator.juego import Juego, multiplicador_nivel, oro_monstruo, vida_monstruo
+
+
+class TestJuego(unittest.TestCase):
+    def test_matar_diez_monstruos_avanza_de_zona(self):
+        j = Juego()
+        j.niveles[1] = 100
+        j.luchar(1.0)  # 10 monstruos por segundo como máximo
+        self.assertEqual(j.zona, 2)
+        self.assertGreater(j.oro, 0)
+
+    def test_dano_se_acumula_entre_tramos(self):
+        j = Juego()  # 5 de daño por segundo contra 10 de vida
+        j.luchar(1.0)
+        self.assertEqual(j.oro, 0)
+        j.luchar(1.0)
+        self.assertGreater(j.oro, 0)
+
+    def test_perder_contra_jefe_apaga_el_avance(self):
+        j = Juego()
+        j._ir_a_zona(5)
+        j.luchar(datos.JEFE_SEGUNDOS + 1)
+        self.assertEqual(j.zona, 4)
+        self.assertFalse(j.avanzar_activado)
+        j.alternar_avance()
+        self.assertEqual(j.zona, 5)
+        self.assertEqual(j.vida_restante, vida_monstruo(5))
+
+    def test_comprar_cobra_y_sin_oro_no_compra(self):
+        j = Juego()
+        self.assertFalse(j.comprar(1))
+        j.oro = j.coste(1, 10)
+        self.assertTrue(j.comprar(1, 10))
+        self.assertEqual(j.niveles[1], 10)
+        self.assertAlmostEqual(j.oro, 0, places=6)
+
+    def test_ascender_da_almas_y_conserva_el_record(self):
+        j = Juego()
+        self.assertFalse(j.ascender())
+        j._ir_a_zona(40)
+        j.niveles[1] = datos.NIVELES_POR_ALMA
+        self.assertFalse(j.ascender())  # falta la mejora ASCENSION de Amenhotep
+        j.tiene_ascension = True
+        self.assertTrue(j.ascender())
+        self.assertEqual((j.almas, j.zona, j.record, sum(j.niveles)), (1, 1, 40, 0))
+
+
+    def test_formulas_de_la_wiki(self):
+        self.assertEqual((vida_monstruo(1), oro_monstruo(5)), (10, 80))  # zona 5 es jefe: 8 de oro x10
+        self.assertAlmostEqual(oro_monstruo(140) / 10, 4.717e28, delta=0.01e28)
+        self.assertEqual([multiplicador_nivel(n) for n in (199, 200, 225)], [1, 4, 16])
+        self.assertEqual(multiplicador_nivel(1000), 4.0 ** 32 * 10)
+        j = Juego()
+        j.niveles[1] = 1
+        self.assertEqual(j.dps_heroes(), 5)
+        self.assertAlmostEqual(j.coste(1), 50 * 1.07)
+
+    def test_zona_31_como_en_el_juego(self):
+        # Medido el 2026-12-12: vida 5,128K; monedas de 177K (x5), 221K (x4) o 295K (x3)
+        self.assertEqual(int(vida_monstruo(31) / 1000), 5128)
+        oro = oro_monstruo(31) / (1 + datos.PROB_COFRE * (datos.ORO_COFRE - 1))
+        self.assertEqual([int(oro / monedas / 1000) for monedas in (5, 4, 3)], [177, 221, 295])
+
+    def test_mejoras_multiplican_el_dano(self):
+        j = Juego()
+        j.niveles[1], j.oro = 75, 46_750
+        self.assertEqual(j.comprar_mejoras(), 4)
+        self.assertEqual(j.dps_heroes(), 5 * 75 * 20)  # +1900 % como dice la wiki
+        self.assertEqual(j.oro, 0)
+
+    def test_el_mismo_jefe_no_da_almas_dos_veces(self):
+        j = Juego()
+        j.avanzar_activado = False
+        j.zona = 100
+        j._matar()
+        j._matar()
+        self.assertEqual(j.almas_pendientes(), 1)
+
+
+class TestEntorno(unittest.TestCase):
+    def test_cumple_la_api_de_gymnasium(self):
+        check_env(entorno.ClickerSimEnv(horas_de_juego=0.1), skip_render_check=True)
+
+    def test_solo_premia_batir_el_record(self):
+        env = entorno.ClickerSimEnv()
+        env.reset()
+        env.juego.niveles[1] = 100
+        _, premio, *_ = env.step(entorno.LUCHAR_CORTO)
+        self.assertEqual(premio, 1.0)
+        env.juego.zona = 1  # repetir una zona ya alcanzada no paga
+        _, premio, *_ = env.step(entorno.LUCHAR_CORTO)
+        self.assertEqual(premio, 0.0)
+
+    def test_almas_al_inicio_solo_en_parte_de_las_partidas(self):
+        env = entorno.ClickerSimEnv(horas_de_juego=0.1, almas_inicio=60)
+        env.reset(seed=1)
+        iniciales = [env.reset()[1]["almas_inicio"] for _ in range(200)]
+        self.assertTrue(0 in iniciales and max(iniciales) <= 60)
+        self.assertTrue(40 < sum(1 for a in iniciales if a) < 160)
+        self.assertEqual(env.juego.almas, iniciales[-1])
+        self.assertEqual(entorno.ClickerSimEnv().reset(seed=1)[1]["almas_inicio"], 0)
+
+    def test_termina_al_agotar_el_tiempo(self):
+        env = entorno.ClickerSimEnv(horas_de_juego=60 / 3600)
+        env.reset()
+        env.step(entorno.LUCHAR_LARGO)
+        _, _, terminado, _, info = env.step(entorno.LUCHAR_LARGO)
+        self.assertTrue(terminado)
+        self.assertAlmostEqual(info["horas"], 60 / 3600)
+
+
+class TestReglasYDiario(unittest.TestCase):
+    def test_probar_una_compra_no_cambia_el_juego(self):
+        j = Juego()
+        j.niveles[16] = 9  # King Midas: su primera mejora da oro
+        antes = (list(j.niveles), j.mult_oro, j.mult_global, list(j.mult_propio))
+        _, extra = reglas.JugadorDeReglas._ganancia(j, 16, 1, j.dps_total())
+        self.assertGreater(extra, 0)
+        self.assertEqual((j.niveles, j.mult_oro, j.mult_global, j.mult_propio), antes)
+
+    def test_las_reglas_avanzan_y_quedan_en_el_diario(self):
+        env = entorno.ClickerSimEnv(horas_de_juego=0.5)
+        info, lineas = diario.jugar(env, reglas.JugadorDeReglas())
+        self.assertGreaterEqual(info["record"], 25)
+        self.assertIn(f"Récord: zona {info['record']}", lineas[0])
+        self.assertTrue(any("récord: zona 25" in linea for linea in lineas))
+
+
+class TestCuriosidad(unittest.TestCase):
+    def setUp(self):
+        from stable_baselines3.common.vec_env import DummyVecEnv
+        from src.simulator.curiosidad import Curiosidad
+        self.env = Curiosidad(DummyVecEnv([lambda: entorno.ClickerSimEnv(horas_de_juego=0.1)] * 2), coef=0.5, cada=4)
+
+    def test_premio_extra_nunca_negativo_y_guarda_el_del_juego(self):
+        self.env.reset()
+        for _ in range(20):
+            self.env.step_async([entorno.LUCHAR_CORTO] * 2)
+            _, premios, _, infos = self.env.step_wait()
+            for premio, info in zip(premios, infos):
+                self.assertGreaterEqual(premio, info["premio_juego"])
+
+    def test_lo_repetido_deja_de_ser_nuevo(self):
+        obs = self.env.reset()
+        self.env.stats_obs.update(obs[:, :-1].astype("float64"))
+        self.env.stats_obs.update(obs[:, :-1].astype("float64") + 1)
+        rara = obs.copy()
+        rara[:, :-1] += 3
+        for _ in range(300):
+            self.env.memoria = [obs] * 8
+            self.env._entrenar_aprendiz()
+        self.assertLess(self.env.errores(obs).mean() * 10, self.env.errores(rara).mean())
+        self.env.error_media, self.env.error_var = float(self.env.errores(obs).mean()), 1e-6
+        self.assertEqual(self.env.novedad(obs, actualizar=False).max(), 0.0)
+        self.assertGreater(self.env.novedad(rara, actualizar=False).min(), 0.0)
+
+    def test_guardar_y_cargar_da_lo_mismo(self):
+        from stable_baselines3.common.vec_env import DummyVecEnv
+        from src.simulator.curiosidad import Curiosidad
+        obs = self.env.reset()
+        self.env.stats_obs.update(obs[:, :-1].astype("float64"))
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = os.path.join(carpeta, "c.pt")
+            self.env.guardar(ruta)
+            otra = Curiosidad(DummyVecEnv([lambda: entorno.ClickerSimEnv()]), semilla=7)
+            otra.cargar(ruta)
+        self.assertTrue((otra.errores(obs) == self.env.errores(obs)).all())
+
+
+@unittest.skipUnless(importlib.util.find_spec("sb3_contrib"), "falta sb3-contrib")
+class TestEntrenamiento(unittest.TestCase):
+    def test_entrena_y_guarda_modelo_y_diarios(self):
+        from src.simulator import entrenar
+        with tempfile.TemporaryDirectory() as carpeta:
+            entrenar.main(["--nombre", "x", "--horas", "0.02", "--pasos", "1024",
+                           "--entornos", "1", "--carpeta", carpeta])
+            for archivo in ("modelo.zip", "partidas.csv", "diario_ia.txt", "diario_reglas.txt", "resultado.json"):
+                self.assertTrue(os.path.exists(os.path.join(carpeta, "x", archivo)), archivo)
+
+    def test_curiosidad_y_almas_se_guardan_y_se_siguen(self):
+        import json
+        from src.simulator import entrenar
+        with tempfile.TemporaryDirectory() as carpeta:
+            base = ["--nombre", "x", "--pasos", "1024", "--entornos", "1", "--carpeta", carpeta]
+            entrenar.main(base + ["--horas", "0.02", "--curiosidad", "0.1", "--almas-inicio", "5"])
+            self.assertTrue(os.path.exists(os.path.join(carpeta, "x", "curiosidad.pt")))
+            entrenar.main(base + ["--seguir"])
+            with open(os.path.join(carpeta, "x", "config.json"), encoding="utf-8") as f:
+                config = json.load(f)
+            self.assertEqual((config["horas"], config["curiosidad"], config["almas_inicio"]), (0.02, 0.1, 5))
+            with open(os.path.join(carpeta, "x", "partidas.csv"), encoding="utf-8") as f:
+                self.assertEqual(f.readline().strip(), ",".join(entrenar.COLUMNAS))
+
+    def test_csv_antiguo_gana_la_columna_nueva(self):
+        from src.simulator import entrenar
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = os.path.join(carpeta, "partidas.csv")
+            with open(ruta, "w", encoding="utf-8") as f:
+                f.write("pasos,record,ascensiones,almas,horas\n10,95,0,0,24.0\n")
+            entrenar._preparar_csv(ruta)
+            with open(ruta, encoding="utf-8") as f:
+                self.assertEqual(f.read().split(), [",".join(entrenar.COLUMNAS), "10,95,0,0,24.0,0"])
+
+
+@unittest.skipUnless(importlib.util.find_spec("sb3_contrib"), "falta sb3-contrib")
+class TestExperimento(unittest.TestCase):
+    def test_entrena_agentes_y_hace_el_resumen(self):
+        from src.simulator import experimento
+        with tempfile.TemporaryDirectory() as carpeta:
+            experimento.main(["--nombre", "e", "--carpeta", carpeta, "--variantes", "base", "curiosidad",
+                              "--semillas", "1", "--horas", "0.02", "--pasos", "512", "--entornos", "1"])
+            with open(os.path.join(carpeta, "e", "resumen.md"), encoding="utf-8") as f:
+                texto = f.read()
+            self.assertIn("| base | 1 |", texto)
+            self.assertIn("| curiosidad | 1 |", texto)
+            self.assertIn("Jugador de reglas", texto)
+
+
+if __name__ == "__main__":
+    unittest.main()
