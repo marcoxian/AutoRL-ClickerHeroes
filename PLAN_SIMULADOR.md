@@ -234,6 +234,67 @@ Programado:
 215). Termina cuando exista `logs/simulador/exp4/resumen.md`. **Pendiente: leer el resultado** (Opus, `high`):
 ¿asciende más y mejor que base?, ¿la mejor copia es mucho mejor que la última?, ¿probar `pot_lambda` después?
 
+Terminó (con dos cortes de luz; se retomó con `seguir.py`, potencial_s0 desde los 32 millones). Desde entonces
+`entrenar.py` guarda el modelo en un archivo aparte y luego le cambia el nombre, para que un corte no lo deje roto.
+
+### Resultado de `exp4` (leído el 2026-12-14)
+
+| Variante | Récord medio | Agentes | Mejor copia de cada agente | Ascensiones al final |
+|---|---|---|---|---|
+| `exp3` base | 161 | 161, 161 | | 0 |
+| lambda | 166,5 | 165, 168 | 165, 168 | 0 |
+| potencial | 158 | 163, 153 | 167, 167 | 0 |
+| Reglas | 215 | | | 11 |
+
+- **Nada cambia de verdad.** El récord va de 5 en 5 (cada jefe), y las copias de un mismo agente saltan entre
+  155 y 168 sin tendencia desde los 4 millones. 5 zonas de diferencia es ruido.
+- **Mismo patrón que `exp3`** (`partidas.csv`): al principio asciende en el 26 a 41 % de las partidas, casi
+  siempre una sola vez y con unas 13 almas; cuando asciende gana de 0 a 9 zonas; poco a poco deja de probarlo
+  (menos del 4 % al final). Nunca encadena ascensiones: sus mejores partidas (185-190) ascienden 1 vez.
+- **El potencial le hace probar más, pero mal**: potencial_s0 llegó a ascender en el 73 % de las partidas (de 12 a
+  16 millones), con 2,8 ascensiones de media y récord 145. Luego lo dejó.
+- **La mejor copia no es mucho mejor que la última** (salvo potencial_s1: 167 contra 154, pero elegida con las
+  mismas partidas con que se mide). Las copias sirven para no perder un buen momento, no arreglan nada.
+
+**Dos pruebas nuevas que explican el muro** (scripts de un solo uso, no están en el proyecto):
+
+1. *La IA juega y asciende con la regla de las reglas* (atascada 1 hora y al menos un 20 % más de almas), con el
+   modelo final de lambda_s1, 5 partidas: **161**, peor que la IA sola (**168**). Asciende 8 veces, pero cada vuelta
+   le cuesta de 7 a 10 horas (a las reglas, de 3 a 5) y solo gana unas 10 almas por vuelta (78 en total; las
+   reglas, 196). **Con su forma de jugar, no ascender es lo correcto.**
+2. *Las reglas luchando 5 minutos en vez de 30 segundos*: bajan de **215 a 195**, y sus horarios pasan a ser los
+   de la IA (zona 100 a las 7:45 y 125 a las 9:30; la IA, 9:10 y 11:05; las reglas normales, 5:51 y 6:45).
+   **La IA es lenta sobre todo porque casi siempre lucha 5 minutos.**
+
+Por qué lucha 5 minutos: el descuento (`gamma`) es por decisión. Luchar 5 minutos cuesta el mismo descuento que
+luchar 30 segundos, pero avanza 10 veces más tiempo: el tiempo le sale "barato" con acciones largas. Y sin ascender,
+ir deprisa no da nada: el premio por zona es el mismo llegue cuando llegue. Así que la IA está en un **óptimo
+local**: lenta y sin ascender (168) contra rápida y ascendiendo muchas veces (215). Para pasar de uno a otro tiene
+que cambiar las dos cosas a la vez; cambiando solo una, empeora. Ningún premio sobre las almas arregla esto.
+
+### Siguiente (propuesta, `exp5`)
+
+Comparar con 2 semillas, 72 h, 40 millones, contra `exp3` base y `exp4` (161-166):
+
+1. **Descuento por tiempo de juego** (variante `tiempo`): que cada decisión descuente según los segundos de juego
+   que pasan (`gamma` elevado a los segundos), no igual para todas. Es la forma correcta cuando las acciones duran
+   distinto (se llama "semi-MDP"). Así luchar 5 minutos cuesta 10 veces más que 30 segundos, y llegar antes vale
+   más. Elegir la vida media para que se parezca al descuento de ahora (unas 30 horas de juego) y contar al menos
+   1 segundo por decisión (si no, comprar y cambiar el avance no costarían nada y podría dar vueltas sin fin).
+   Hay que cambiar el cálculo de ventajas de `MaskablePPO` (guardar el `gamma` de cada paso). (Opus, `medium`
+   para programarlo; probarlo primero con pocos pasos.)
+2. **Empezar partidas desde la mitad de una partida de las reglas** (variante `desde_reglas`): guardar fotos de la
+   partida de las reglas cada media hora (con sus almas, ascensiones y horas gastadas) y empezar la mitad de las
+   partidas desde una al azar. La IA no copia lo que hacen las reglas: solo ve situaciones a las que no llega
+   sola (con muchas almas, después de varias ascensiones) y aprende a jugarlas y cuánto valen. Es una técnica
+   conocida (Salimans y Chen, 2018, con una sola partida de ejemplo). Las notas solo cuentan las partidas que
+   empiezan de cero. (Opus, `medium`.)
+3. Si ninguna de las dos basta, probarlas juntas; y después, como idea aparte, empezar copiando a las reglas
+   (aprendizaje por imitación) y mejorar desde ahí con refuerzo.
+
+Antes de lanzar `exp5`: comprobar el descuento por tiempo con las reglas de la prueba 2 (que lucha 5 minutos
+cueste más que 30 s) y con un entrenamiento corto de 1 a 2 millones de decisiones. (Sonnet, `medium`.)
+
 ## Dudas por comprobar en el juego
 
 - **Oro a partir de la zona 75**: el extra (x1,025 por zona, hasta x3) solo cuadra con la wiki; no está medido.

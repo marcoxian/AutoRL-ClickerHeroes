@@ -59,6 +59,16 @@ def _preparar_csv(ruta: str):
             csv.writer(f).writerows([COLUMNAS] + [fila + ["0"] for fila in filas[1:]])
 
 
+def guardar_modelo(modelo, ruta: str):
+    """Guarda en un archivo aparte y luego lo cambia de nombre: un corte de luz no deja el modelo roto."""
+    temporal = ruta + ".tmp"
+    with open(temporal, "wb") as f:
+        modelo.save(f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temporal, ruta)
+
+
 class DiarioDePartidas(BaseCallback):
     """Apunta cada partida terminada, avisa del progreso y guarda el modelo de vez en cuando."""
 
@@ -77,7 +87,7 @@ class DiarioDePartidas(BaseCallback):
         self.ascensiones = []
 
     def guardar(self):
-        self.model.save(self.ruta_modelo)
+        guardar_modelo(self.model, self.ruta_modelo)
         if self.curiosidad is not None:
             self.curiosidad.guardar(self.ruta_curiosidad)
 
@@ -99,7 +109,7 @@ class DiarioDePartidas(BaseCallback):
                         self.records.append(info["record"])
                         self.ascensiones.append(info["ascensiones"])
         if self.proxima_copia is not None and self.num_timesteps >= self.proxima_copia:
-            self.model.save(os.path.join(self.carpeta_copias, f"modelo_{self.proxima_copia}.zip"))
+            guardar_modelo(self.model, os.path.join(self.carpeta_copias, f"modelo_{self.proxima_copia}.zip"))
             self.proxima_copia += self.copias_cada
         return True
 
