@@ -21,6 +21,8 @@ Se hace al lado del bot que mira la pantalla, sin borrarlo.
 | 3. Entrenar con `MaskablePPO` (`pip install sb3-contrib`) y guardar un diario de partidas (`entrenar.py`, `diario.py`) | Hecho | Sonnet, `medium` |
 | 4. Añadir curiosidad y comparar con y sin ella, con varios agentes | Hecho (`exp1`); ninguna variante supera a las reglas; diarios leídos | Opus, `high` |
 | 4b. Darle el dato "daño por moneda" y una acción "luchar 5 minutos"; repetir la variante base | Hecho (`exp2`): media 147,5, sin ascender; diarios leídos | - |
+| 4c. Arreglar las reglas y probar partidas de 72 h (`exp3`) | Hecho: 161, sin ascender; diarios leídos | - |
+| 4d. Ayudar a que aprenda a ascender (`exp4`) | Pendiente | Opus, `medium` para programar; Sonnet, `medium` para lanzar |
 | 5. Comprobar las ideas en el juego real | Pendiente | Opus, `high` |
 
 ## Resultados
@@ -141,6 +143,77 @@ Medias de 5 partidas al final del entrenamiento. Las reglas sin ascender se prob
    probablemente pasen de 155. (Sonnet, `medium`.)
 2. Partida más larga (48 o 72 horas): ahí ascender sí paga mucho más que quedarse en el muro. Probar la
    variante base con 2 semillas. (Sonnet, `medium` para lanzarlo; Opus, `high` para leer el resultado.)
+
+## Reglas arregladas y `exp3` (2026-12-13)
+
+Arreglo: si las reglas pasan 30 minutos de juego sin pagar la compra que querían, compran lo mejor que puedan
+pagar (`paciencia_minutos`). Récord del jugador de reglas, antes y después:
+
+| Horas de juego | Ascendiendo, antes | Ascendiendo, ahora | Sin ascender, antes | Sin ascender, ahora |
+|---|---|---|---|---|
+| 2 | 60 | 60 | 60 | 60 |
+| 24 | 155 | 155 | 145 | 145 |
+| 48 | 160 | 190 | 160 | 155 |
+| 72 | 200 | 215 | 160 | 160 |
+
+- En 24 horas no cambia nada: lo comparado en `exp1` y `exp2` sigue valiendo. Sin ascender, la IA de `exp2`
+  (150) sigue ganando a las reglas (145).
+- En 72 horas ascender da 55 zonas más (215 contra 160): ahí sí compensa aprenderlo.
+- Otros tiempos de paciencia (1 a 60 minutos) dan resultados parecidos (205 a 220 en 72 h). Con 1 o 5 minutos
+  se pasa del límite de 50.000 decisiones por partida.
+
+`exp3` (lanzado el 2026-12-13 a las 08:35, unas 4 horas): `py -3.13 -m src.simulator.experimento --nombre exp3
+--variantes base --semillas 2 --a-la-vez 2 --horas 72 --pasos 40000000`. Termina cuando exista
+`logs/simulador/exp3/resumen.md`. **Pendiente: leer el resultado y los diarios** (Opus, `high`): ¿asciende?,
+¿cuándo?, ¿supera a las reglas (215)?
+
+Terminó el 2026-12-13 a las 13:34: récord medio 161 (agentes: 161 y 161), mejor 165, 0 ascensiones;
+reglas 215.
+
+### Resultado de `exp3` (leído el 2026-12-13)
+
+| Hora a la que llega a la zona | 100 | 125 | 150 | 175 | 200 | Final |
+|---|---|---|---|---|---|---|
+| base_s0 | 9:41 | 12:06 | 39:42 | | | 165, sin ascender |
+| base_s1 | 9:55 | 12:05 | 24:48 | | | 165, sin ascender |
+| Reglas | 5:51 | 6:45 | 16:11 | 38:21 | 57:35 | 215, 11 ascensiones, 196 almas |
+
+- **Sin ascender, la IA juega bien**: 165 contra 160 de las reglas sin ascender. Toda la diferencia (50 zonas)
+  es no ascender.
+- **El muro**: desde la zona 125 (12 h) la IA avanza unas 5 zonas cada 12 horas, subiendo +1 a todos los héroes
+  (todos acaban cerca del nivel 1000). Las reglas, en cambio, ascienden cada 3 a 12 horas: cada vuelta pasa la
+  zona 140 más deprisa y gana más almas (9 almas la primera, 37 la última).
+- **Aprendió a ascender y lo olvidó** (`partidas.csv`, solo partidas sin almas al empezar):
+
+  | base_s0, decisiones | Partidas que ascienden | Récord si asciende | Récord si no |
+  |---|---|---|---|
+  | 0 a 5 millones | 35 % | 152 | 154 |
+  | 5 a 9 millones | 62 % | 152 | 156 |
+  | 14 a 18 millones | 13 % | 168 | 162 |
+  | 18 a 22 millones | 1,5 % | 178 | 168 |
+  | 36 a 40 millones | 3 % | 165 | 162 |
+
+  Al principio ascendía mucho y mal (al azar, perdía zonas), así que aprendió "no ascender". Cuando sus
+  ascensiones ya eran buenas (de 5 a 10 zonas más; su mejor partida, 195 con 2 ascensiones, a los 17 millones),
+  ya casi no las probaba y no lo volvió a aprender. En base_s1 ascender nunca dio más de 2 zonas extra.
+- **Por qué cuesta**: una sola ascensión da poco (5 a 10 zonas); lo que da 55 zonas es ascender muchas veces
+  seguidas, y eso hay que descubrirlo de golpe. Además el premio llega tarde: tras ascender no hay premio hasta
+  superar el récord viejo, de 5 a 10 horas de juego después (100 o más decisiones). Con `gae_lambda` 0,98 la IA
+  solo "une" una acción con lo que pasa unas 50 decisiones después; para más lejos depende de que su estimación del
+  valor de cada situación sea buena, y con premios tan raros no lo es.
+- **El entrenamiento empeora al final**: en base_s0 el récord medio baja de 166 a 161 en los últimos 2 millones.
+  Guardar copias del modelo durante el entrenamiento y quedarse con la mejor.
+
+### Siguiente (propuesta, `exp4`)
+
+Comparar con 2 semillas, 72 h, contra `exp3` base:
+1. **Premio con potencial por almas**: dar un premio al subir las almas guardadas, y quitarlo igual si se pierden
+   (premio = `gamma` × valor después − valor antes, valor = c × log(1 + almas)). Es una técnica conocida (Ng, 1999):
+   da una pista inmediata al ascender, pero en teoría no cambia cuál es la mejor estrategia, así que la IA no puede
+   explotarla. (Opus, `medium` para programarla.)
+2. **`gae_lambda` 0,995**: para que la IA una la ascensión con el premio que llega horas después. (Sonnet,
+   `medium`; es un número.)
+3. Guardar el modelo cada pocos millones de decisiones y evaluar el mejor, no solo el último.
 
 ## Dudas por comprobar en el juego
 

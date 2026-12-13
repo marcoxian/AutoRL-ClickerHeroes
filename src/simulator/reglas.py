@@ -6,6 +6,7 @@ Lo que hace, por orden:
 2. Asciende si lleva un buen rato sin avanzar y gana bastantes almas.
 3. Si el jefe le echó atrás, farmea hasta tener daño para ganarle y vuelve.
 4. Ahorra para la compra que más daño da por cada moneda (y sube Amenhotep para poder ascender).
+   Si pasa mucho rato sin llegar a pagarla, compra lo mejor que pueda pagar (si no, puede ahorrar para siempre).
 
     py -3.13 -m src.simulator.reglas --horas 24
 """
@@ -20,7 +21,9 @@ NIVEL_ASCENSION = next(m[0] for m in datos.HEROES[AMENHOTEP].mejoras if m[2] == 
 
 
 class JugadorDeReglas:
-    def __init__(self, atasco_minutos: float = 60.0, ganancia_almas: float = 0.2):
+    def __init__(self, atasco_minutos: float = 60.0, ganancia_almas: float = 0.2,
+                 paciencia_minutos: float = 30.0):
+        self.paciencia = paciencia_minutos * 60
         self.atasco = atasco_minutos * 60
         self.ganancia_almas = ganancia_almas
         self._reiniciar(0)
@@ -30,6 +33,7 @@ class JugadorDeReglas:
         self.inicio_partida = segundos
         self.mejor_zona = 1
         self.ultimo_avance = segundos
+        self.ultima_compra = segundos  # última vez que pagó la compra que quería
 
     def __call__(self, env: entorno.ClickerSimEnv) -> int:
         j = env.juego
@@ -68,6 +72,7 @@ class JugadorDeReglas:
 
         dps = j.dps_total()
         mejor, mejor_valor = None, 0.0
+        pagable, pagable_valor = None, 0.0
         for c, cantidad in enumerate(entorno.CANTIDADES):
             for i in range(entorno.N):
                 precio = j.coste(i, cantidad)
@@ -78,9 +83,12 @@ class JugadorDeReglas:
                 valor = ganancia / (precio + extra)
                 if valor > mejor_valor:
                     mejor, mejor_valor = (c * entorno.N + i, precio), valor
+                if precio <= j.oro and valor > pagable_valor:
+                    pagable, pagable_valor = c * entorno.N + i, valor
         if mejor and mejor[1] <= j.oro:
+            self.ultima_compra = j.segundos
             return mejor[0]
-        return None
+        return pagable if j.segundos - self.ultima_compra > self.paciencia else None
 
 
 def main():

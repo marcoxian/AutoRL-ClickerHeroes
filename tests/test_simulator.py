@@ -136,6 +136,17 @@ class TestEntorno(unittest.TestCase):
 
 
 class TestReglasYDiario(unittest.TestCase):
+    def test_no_ahorran_para_siempre(self):
+        env = entorno.ClickerSimEnv()
+        env.reset()
+        jugador = reglas.JugadorDeReglas(paciencia_minutos=30)
+        env.juego.oro = 50
+        self.assertEqual(jugador(env), entorno.LUCHAR_CORTO)      # ahorran para Cid +10
+        env.juego.segundos = 31 * 60
+        accion = jugador(env)                                     # se cansan: compran algo que puedan pagar
+        self.assertLess(accion, entorno.COMPRAR_MEJORAS)
+        self.assertLessEqual(env.juego.coste(accion % entorno.N, entorno.CANTIDADES[accion // entorno.N]), 50)
+
     def test_probar_una_compra_no_cambia_el_juego(self):
         j = Juego()
         j.niveles[16] = 9  # King Midas: su primera mejora da oro
