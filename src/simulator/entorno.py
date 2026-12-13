@@ -5,11 +5,17 @@ La IA ve números (no imagen) y decide todo. Para cada compra ve cuánto daño d
 mejor compra: 1 es la mejor), el mismo dato que usa el jugador de reglas. Comprar, ascender y cambiar el avance no gastan tiempo de juego;
 solo las acciones de luchar. El episodio acaba al agotar las horas de juego.
 
-Premio: +1 por cada zona nueva por encima del récord. Nada más.
+Premio: +1 por cada zona nueva por encima del récord.
+
+`premio_almas`: si es mayor que 0, se suma un premio con potencial por las almas guardadas (Ng, 1999):
+premio extra = gamma x valor después - valor antes, con valor = premio_almas x log(1 + almas), y valor 0 al
+acabar la partida. Da una pista inmediata al ascender, pero sumado en toda la partida solo resta el valor del
+principio, así que no cambia cuál es la mejor forma de jugar: la IA no puede explotarlo.
 
 `almas_inicio`: si es mayor que 0, la mitad de las partidas empiezan con entre 1 y ese número de almas,
 para que la IA vea cuánto ayudan las almas aunque aún no sepa ascender.
 """
+import math
 from typing import Optional
 
 import gymnasium as gym
@@ -32,8 +38,11 @@ SEGUNDOS_DE_LUCHA = {LUCHAR_CORTO: 1.0, LUCHAR_LARGO: 30.0, LUCHAR_MUY_LARGO: 30
 
 
 class ClickerSimEnv(gym.Env):
-    def __init__(self, horas_de_juego: float = 24.0, max_decisiones: int = 50_000, almas_inicio: int = 0):
+    def __init__(self, horas_de_juego: float = 24.0, max_decisiones: int = 50_000, almas_inicio: int = 0,
+                 premio_almas: float = 0.0, gamma: float = 1.0):
         super().__init__()
+        self.premio_almas = premio_almas
+        self.gamma = gamma   # debe ser el mismo que usa la IA, o el premio extra sí cambiaría la mejor estrategia
         self.almas_inicio_max = almas_inicio
         self.almas_inicio = 0
         self.segundos_limite = horas_de_juego * 3600
@@ -68,6 +77,7 @@ class ClickerSimEnv(gym.Env):
     def step(self, action: int):
         j = self.juego
         record_antes = j.record
+        potencial_antes = self._potencial()
         action = int(action)
         if 0 <= action < COMPRAR_MEJORAS:
             j.comprar(action % N, CANTIDADES[action // N])
@@ -86,7 +96,13 @@ class ClickerSimEnv(gym.Env):
         premio = float(j.record - record_antes)
         terminado = j.segundos >= self.segundos_limite - 1e-6
         cortado = not terminado and self.decisiones >= self.max_decisiones
+        if self.premio_almas:
+            # Al cortar por decisiones la IA estima el futuro, así que ahí el potencial no se pone a 0
+            premio += self.gamma * (0.0 if terminado else self._potencial()) - potencial_antes
         return self._observar(), premio, terminado, cortado, self._info()
+
+    def _potencial(self) -> float:
+        return self.premio_almas * math.log1p(self.juego.almas)
 
     def _observar(self) -> np.ndarray:
         j = self.juego

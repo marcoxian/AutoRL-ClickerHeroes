@@ -9,6 +9,11 @@ Variantes:
     curiosidad  + premio pequeño por situaciones nuevas (RND)
     almas       la mitad de las partidas empiezan con algunas almas
     las_dos     curiosidad y almas a la vez
+    potencial   + premio con potencial por las almas guardadas (pista inmediata al ascender)
+    lambda      gae_lambda 0,995: une cada acción con lo que pasa mucho después
+    pot_lambda  potencial y lambda a la vez
+
+Cada agente guarda copias de su modelo durante el entrenamiento; el resumen dice también cuál jugó mejor.
 
 Cada agente se entrena en su propio proceso (entrenar.py) y deja su carpeta en
 logs/simulador/<nombre>/<variante>_s<semilla>/ con su registro en entrenamiento.log.
@@ -28,11 +33,20 @@ VARIANTES = {
     "curiosidad": ["--curiosidad", "0.02"],
     "almas": ["--almas-inicio", "60"],
     "las_dos": ["--curiosidad", "0.02", "--almas-inicio", "60"],
+    "potencial": ["--premio-almas", "2"],
+    "lambda": ["--gae-lambda", "0.995"],
+    "pot_lambda": ["--premio-almas", "2", "--gae-lambda", "0.995"],
 }
 
 
 def _media(valores):
     return sum(valores) / len(valores) if valores else float("nan")
+
+
+def _mejor_copia(nombre: str, resultado: dict) -> str:
+    mejor = max(resultado["copias"], key=lambda c: c["record_medio"])
+    return (f"{nombre.rsplit('_s', 1)[1]}: {mejor['record_medio']:.0f} a los {mejor['pasos'] / 1e6:g} M "
+            f"({mejor['ascensiones']:.1f} asc.)")
 
 
 def resumen(carpeta: str) -> str:
@@ -48,16 +62,19 @@ def resumen(carpeta: str) -> str:
         variante = nombre.rsplit("_s", 1)[0]
         filas.setdefault(variante, []).append((nombre, r))
 
-    lineas = ["| Variante | Agentes | Récord medio | Mejor | Ascensiones de media | Cada agente (récord medio) |",
-              "|---|---|---|---|---|---|"]
+    lineas = ["| Variante | Agentes | Récord medio | Mejor | Ascensiones de media | Cada agente (récord medio) "
+              "| Mejor copia de cada agente |",
+              "|---|---|---|---|---|---|---|"]
     for variante, agentes in filas.items():
         records = [x for _, r in agentes for x in r["records"]]
         ascensiones = [x for _, r in agentes for x in r["ascensiones"]]
         cada = ", ".join(f"{n.rsplit('_s', 1)[1]}: {_media(r['records']):.0f}" for n, r in agentes)
+        copias = ", ".join(_mejor_copia(n, r) for n, r in agentes if r.get("copias")) or "-"
         lineas.append(f"| {variante} | {len(agentes)} | {_media(records):.1f} | {max(records)} | "
-                      f"{_media(ascensiones):.1f} | {cada} |")
+                      f"{_media(ascensiones):.1f} | {cada} | {copias} |")
     if reglas is not None:
         lineas.append(f"\nJugador de reglas: zona {reglas}.")
+        lineas.append("\nLa mejor copia se elige con las mismas 5 partidas con las que se mide: sale algo optimista.")
     return "\n".join(lineas)
 
 
@@ -70,6 +87,7 @@ def main(argumentos=None):
     parser.add_argument("--pasos", type=int, default=20_000_000)
     parser.add_argument("--gamma", type=float, default=0.9995)
     parser.add_argument("--entornos", type=int, default=8, help="partidas a la vez en cada agente")
+    parser.add_argument("--copias-cada", type=int, default=4_000_000, help="copia del modelo cada N decisiones")
     parser.add_argument("--a-la-vez", type=int, default=2, help="agentes entrenando a la vez")
     parser.add_argument("--solo-resumen", action="store_true")
     parser.add_argument("--carpeta", default=os.path.join("logs", "simulador"))
@@ -89,7 +107,8 @@ def main(argumentos=None):
                 continue
             orden = [sys.executable, "-m", "src.simulator.entrenar", "--nombre", agente, "--carpeta", carpeta,
                      "--horas", str(args.horas), "--pasos", str(args.pasos), "--gamma", str(args.gamma),
-                     "--entornos", str(args.entornos), "--semilla", str(semilla)] + VARIANTES[variante]
+                     "--entornos", str(args.entornos), "--semilla", str(semilla),
+                     "--copias-cada", str(args.copias_cada)] + VARIANTES[variante]
             pendientes.append((agente, orden))
 
     en_marcha = []

@@ -1,4 +1,5 @@
 import importlib.util
+import math
 import os
 import sys
 import tempfile
@@ -128,6 +129,30 @@ class TestEntorno(unittest.TestCase):
         self.assertEqual(valores[entorno.N - 1], 0.0)              # Frostleaf queda demasiado lejos
         self.assertEqual(sum(env.juego.niveles), 0)
 
+    def test_premio_con_potencial_por_almas(self):
+        env = entorno.ClickerSimEnv(premio_almas=2.0, gamma=0.9)
+        env.reset()
+        j = env.juego
+        j.almas, j.tiene_ascension = 9, True
+        j.niveles[1] = 3 * datos.NIVELES_POR_ALMA
+        _, premio, *_ = env.step(entorno.ALTERNAR_AVANCE)      # sin cambiar almas: pierde un poco cada decisión
+        self.assertAlmostEqual(premio, (0.9 - 1) * 2 * math.log(10))
+        _, premio, *_ = env.step(entorno.ASCENDER)              # 9 -> 12 almas: pista inmediata
+        self.assertAlmostEqual(premio, 0.9 * 2 * math.log(13) - 2 * math.log(10))
+        self.assertGreater(premio, 0)
+        _, premio, *_ = entorno.ClickerSimEnv(gamma=0.9).step(entorno.ALTERNAR_AVANCE)
+        self.assertEqual(premio, 0.0)                           # sin la opción, nada cambia
+
+    def test_el_potencial_vale_cero_al_acabar(self):
+        env = entorno.ClickerSimEnv(horas_de_juego=60 / 3600, premio_almas=2.0, gamma=0.9)
+        env.reset()
+        env.juego.almas = 9
+        env.step(entorno.LUCHAR_LARGO)
+        record_antes = env.juego.record
+        _, premio, terminado, _, info = env.step(entorno.LUCHAR_LARGO)
+        self.assertTrue(terminado)
+        self.assertAlmostEqual(premio, info["record"] - record_antes - 2 * math.log(10))
+
     def test_luchar_cinco_minutos(self):
         env = entorno.ClickerSimEnv()
         env.reset()
@@ -219,14 +244,30 @@ class TestEntrenamiento(unittest.TestCase):
         from src.simulator import entrenar
         with tempfile.TemporaryDirectory() as carpeta:
             base = ["--nombre", "x", "--pasos", "1024", "--entornos", "1", "--carpeta", carpeta]
-            entrenar.main(base + ["--horas", "0.02", "--curiosidad", "0.1", "--almas-inicio", "5"])
+            entrenar.main(base + ["--horas", "0.02", "--curiosidad", "0.1", "--almas-inicio", "5",
+                                  "--premio-almas", "2", "--gae-lambda", "0.99", "--gamma", "0.995"])
             self.assertTrue(os.path.exists(os.path.join(carpeta, "x", "curiosidad.pt")))
             entrenar.main(base + ["--seguir"])
             with open(os.path.join(carpeta, "x", "config.json"), encoding="utf-8") as f:
                 config = json.load(f)
-            self.assertEqual((config["horas"], config["curiosidad"], config["almas_inicio"]), (0.02, 0.1, 5))
+            self.assertEqual((config["horas"], config["curiosidad"], config["almas_inicio"], config["premio_almas"],
+                              config["gae_lambda"], config["gamma"]), (0.02, 0.1, 5, 2.0, 0.99, 0.995))
+            modelo = entrenar.MaskablePPO.load(os.path.join(carpeta, "x", "modelo.zip"), device="cpu")
+            self.assertEqual((modelo.gamma, modelo.gae_lambda), (0.995, 0.99))
             with open(os.path.join(carpeta, "x", "partidas.csv"), encoding="utf-8") as f:
                 self.assertEqual(f.readline().strip(), ",".join(entrenar.COLUMNAS))
+
+    def test_guarda_copias_y_las_evalua(self):
+        import json
+        from src.simulator import entrenar
+        with tempfile.TemporaryDirectory() as carpeta:
+            entrenar.main(["--nombre", "x", "--horas", "0.02", "--pasos", "1024", "--entornos", "1",
+                           "--copias-cada", "512", "--carpeta", carpeta])
+            copias = sorted(os.listdir(os.path.join(carpeta, "x", "copias")))
+            self.assertEqual(copias, ["modelo_1024.zip", "modelo_512.zip"])
+            with open(os.path.join(carpeta, "x", "resultado.json"), encoding="utf-8") as f:
+                self.assertEqual([c["pasos"] for c in json.load(f)["copias"]], [512, 1024])
+            self.assertTrue(os.path.exists(os.path.join(carpeta, "x", "copias.csv")))
 
     def test_csv_antiguo_gana_la_columna_nueva(self):
         from src.simulator import entrenar
@@ -245,11 +286,13 @@ class TestExperimento(unittest.TestCase):
         from src.simulator import experimento
         with tempfile.TemporaryDirectory() as carpeta:
             experimento.main(["--nombre", "e", "--carpeta", carpeta, "--variantes", "base", "curiosidad",
-                              "--semillas", "1", "--horas", "0.02", "--pasos", "512", "--entornos", "1"])
+                              "--semillas", "1", "--horas", "0.02", "--pasos", "512", "--entornos", "1",
+                              "--copias-cada", "256"])
             with open(os.path.join(carpeta, "e", "resumen.md"), encoding="utf-8") as f:
                 texto = f.read()
             self.assertIn("| base | 1 |", texto)
             self.assertIn("| curiosidad | 1 |", texto)
+            self.assertRegex(texto, r"\| 0: \d+ a los [\d.]+ M")                # mejor copia del agente
             self.assertIn("Jugador de reglas", texto)
 
 

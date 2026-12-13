@@ -215,6 +215,25 @@ Comparar con 2 semillas, 72 h, contra `exp3` base:
    `medium`; es un número.)
 3. Guardar el modelo cada pocos millones de decisiones y evaluar el mejor, no solo el último.
 
+## Paso 4d: potencial por almas, `gae_lambda` y copias (2026-12-13)
+
+Programado:
+- `entorno.py`, opción `premio_almas` (c): premio extra = `gamma` × c × log(1 + almas después) − c × log(1 + almas
+  antes); al acabar la partida el valor es 0. Sumado en toda la partida solo resta el valor del principio, así que
+  no cambia la mejor estrategia. Con c = 2 la primera ascensión de las reglas (9 almas) da +4,6, como unas 5 zonas;
+  todas sus almas (196) valen 10,6. Mientras tiene almas pierde un poco en cada decisión ((1 − `gamma`) × valor):
+  es parte de la técnica. El `gamma` del entorno debe ser el de la IA (lo pasa `entrenar.py`).
+- `entrenar.py`: `--premio-almas`, `--gae-lambda` (y `--gamma`) se guardan en `config.json` y se respetan al
+  `--seguir`. Copia del modelo cada `--copias-cada` decisiones (4 millones por defecto) en `copias/`; al final se
+  juegan las mismas 5 partidas con cada copia (`copias.csv`, y `copias` en `resultado.json`).
+- `experimento.py`: variantes `potencial` (c = 2), `lambda` (0,995) y `pot_lambda` (las dos). El resumen añade la
+  mejor copia de cada agente (elegida con las mismas partidas con que se mide: sale algo optimista).
+
+`exp4` (lanzado el 2026-12-13): `py -3.13 -m src.simulator.experimento --nombre exp4 --variantes potencial lambda
+--semillas 2 --a-la-vez 4 --horas 72 --pasos 40000000`. Se compara con `exp3` base (161 de media, mejor 165; reglas
+215). Termina cuando exista `logs/simulador/exp4/resumen.md`. **Pendiente: leer el resultado** (Opus, `high`):
+¿asciende más y mejor que base?, ¿la mejor copia es mucho mejor que la última?, ¿probar `pot_lambda` después?
+
 ## Dudas por comprobar en el juego
 
 - **Oro a partir de la zona 75**: el extra (x1,025 por zona, hasta x3) solo cuadra con la wiki; no está medido.

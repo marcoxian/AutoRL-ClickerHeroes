@@ -5,6 +5,7 @@ Entrena la IA en el simulador con MaskablePPO y la compara con el jugador de reg
     py -3.13 -m src.simulator.entrenar --nombre prueba_2h --seguir --pasos 5000000
     py -3.13 -m src.simulator.entrenar --nombre curiosa --horas 24 --curiosidad 0.02
     py -3.13 -m src.simulator.entrenar --nombre con_almas --horas 24 --almas-inicio 60
+    py -3.13 -m src.simulator.entrenar --nombre potencial --horas 72 --premio-almas 2 --gae-lambda 0.995
 
 Todo queda en logs/simulador/<nombre>/:
     modelo.zip       la IA entrenada
@@ -12,14 +13,18 @@ Todo queda en logs/simulador/<nombre>/:
     partidas.csv     una línea por partida jugada durante el entrenamiento
     diario_ia.txt    la mejor partida de la IA al terminar, paso a paso
     diario_reglas.txt  la del jugador de reglas, para comparar
+    copias/          el modelo cada --copias-cada decisiones (modelo_<decisiones>.zip)
+    copias.csv       cómo juega cada copia (mismas partidas que la comparación final)
     resultado.json   la comparación final en números (la lee experimento.py)
 
 Ctrl+C para antes de tiempo y guarda igual.
 """
 import argparse
 import csv
+import glob
 import json
 import os
+import re
 from functools import partial
 
 import torch
@@ -36,8 +41,9 @@ from src.simulator.reglas import JugadorDeReglas
 COLUMNAS = ["pasos", "record", "ascensiones", "almas", "horas", "almas_inicio"]
 
 
-def crear_entorno(horas: float, almas_inicio: int = 0):
-    return Monitor(entorno.ClickerSimEnv(horas_de_juego=horas, almas_inicio=almas_inicio))
+def crear_entorno(horas: float, almas_inicio: int = 0, premio_almas: float = 0.0, gamma: float = 1.0):
+    return Monitor(entorno.ClickerSimEnv(horas_de_juego=horas, almas_inicio=almas_inicio,
+                                         premio_almas=premio_almas, gamma=gamma))
 
 
 def _preparar_csv(ruta: str):
@@ -56,8 +62,11 @@ def _preparar_csv(ruta: str):
 class DiarioDePartidas(BaseCallback):
     """Apunta cada partida terminada, avisa del progreso y guarda el modelo de vez en cuando."""
 
-    def __init__(self, carpeta: str, curiosidad=None, cada_vueltas: int = 10):
+    def __init__(self, carpeta: str, curiosidad=None, cada_vueltas: int = 10, copias_cada: int = 0):
         super().__init__()
+        self.carpeta_copias = os.path.join(carpeta, "copias")
+        self.copias_cada = copias_cada
+        self.proxima_copia = None
         self.ruta_csv = os.path.join(carpeta, "partidas.csv")
         self.ruta_modelo = os.path.join(carpeta, "modelo.zip")
         self.ruta_curiosidad = os.path.join(carpeta, "curiosidad.pt")
@@ -74,6 +83,9 @@ class DiarioDePartidas(BaseCallback):
 
     def _on_training_start(self):
         _preparar_csv(self.ruta_csv)
+        if self.copias_cada > 0:
+            os.makedirs(self.carpeta_copias, exist_ok=True)
+            self.proxima_copia = (self.num_timesteps // self.copias_cada + 1) * self.copias_cada
 
     def _on_step(self) -> bool:
         terminadas = [i for i, fin in zip(self.locals["infos"], self.locals["dones"]) if fin]
@@ -86,6 +98,9 @@ class DiarioDePartidas(BaseCallback):
                     if not info.get("almas_inicio", 0):
                         self.records.append(info["record"])
                         self.ascensiones.append(info["ascensiones"])
+        if self.proxima_copia is not None and self.num_timesteps >= self.proxima_copia:
+            self.model.save(os.path.join(self.carpeta_copias, f"modelo_{self.proxima_copia}.zip"))
+            self.proxima_copia += self.copias_cada
         return True
 
     def _on_rollout_end(self):
@@ -109,24 +124,55 @@ def jugador_ia(modelo):
     return elegir
 
 
-def comparar(modelo, carpeta: str, horas: float, partidas: int = 5):
-    """Juega varias partidas con la IA y una con las reglas, y guarda los diarios."""
+def jugar_partidas(modelo, horas: float, partidas: int):
+    """Siempre las mismas partidas (semilla 0), para comparar modelos entre sí."""
     env = entorno.ClickerSimEnv(horas_de_juego=horas)
     set_random_seed(0)
-    resultados = [diario.jugar(env, jugador_ia(modelo)) for _ in range(partidas)]
+    return [diario.jugar(env, jugador_ia(modelo)) for _ in range(partidas)]
+
+
+def evaluar_copias(carpeta: str, horas: float, partidas: int = 5) -> list:
+    """Juega con cada copia guardada y apunta el resultado en copias.csv."""
+    rutas = glob.glob(os.path.join(carpeta, "copias", "modelo_*.zip"))
+    rutas.sort(key=lambda r: int(re.search(r"modelo_(\d+)", r).group(1)))
+    filas = []
+    for ruta in rutas:
+        resultados = jugar_partidas(MaskablePPO.load(ruta, device="cpu"), horas, partidas)
+        records = [info["record"] for info, _ in resultados]
+        ascensiones = [info["ascensiones"] for info, _ in resultados]
+        filas.append({"pasos": int(re.search(r"modelo_(\d+)", ruta).group(1)),
+                      "record_medio": sum(records) / len(records), "mejor": max(records),
+                      "ascensiones": sum(ascensiones) / len(ascensiones)})
+    if filas:
+        with open(os.path.join(carpeta, "copias.csv"), "w", newline="", encoding="utf-8") as f:
+            escritor = csv.DictWriter(f, fieldnames=list(filas[0]))
+            escritor.writeheader()
+            escritor.writerows(filas)
+    return filas
+
+
+def comparar(modelo, carpeta: str, horas: float, partidas: int = 5):
+    """Juega varias partidas con la IA y una con las reglas, y guarda los diarios."""
+    resultados = jugar_partidas(modelo, horas, partidas)
+    env = entorno.ClickerSimEnv(horas_de_juego=horas)
     records = [info["record"] for info, _ in resultados]
     ascensiones = [info["ascensiones"] for info, _ in resultados]
     _, mejor = max(resultados, key=lambda r: r[0]["record"])
     diario.guardar(os.path.join(carpeta, "diario_ia.txt"), mejor)
     info_reglas, lineas = diario.jugar(env, JugadorDeReglas())
     diario.guardar(os.path.join(carpeta, "diario_reglas.txt"), lineas)
+    copias = evaluar_copias(carpeta, horas, partidas)
     with open(os.path.join(carpeta, "resultado.json"), "w", encoding="utf-8") as f:
         json.dump({"horas": horas, "records": records, "ascensiones": ascensiones,
-                   "reglas": info_reglas["record"]}, f)
+                   "reglas": info_reglas["record"], "copias": copias}, f)
     print(f"\nEn {horas:g} horas de juego:")
     print(f"  IA     : récord medio {sum(records) / len(records):.1f}, mejor {max(records)}, "
           f"ascensiones de media {sum(ascensiones) / len(ascensiones):.1f} ({partidas} partidas)")
     print(f"  Reglas : récord {info_reglas['record']}")
+    if copias:
+        mejor = max(copias, key=lambda c: c["record_medio"])
+        print(f"  Mejor copia: {mejor['pasos']:,} decisiones, récord medio {mejor['record_medio']:.1f} "
+              f"(la elegida con estas mismas partidas: sale algo optimista)")
     print(f"Diarios en {carpeta}")
 
 
@@ -136,7 +182,13 @@ def main(argumentos=None):
     parser.add_argument("--horas", type=float, default=None, help="horas de juego por partida (2 si es nueva)")
     parser.add_argument("--pasos", type=int, default=2_000_000, help="decisiones de entrenamiento")
     parser.add_argument("--entornos", type=int, default=16, help="partidas a la vez")
-    parser.add_argument("--gamma", type=float, default=0.999, help="paciencia (cuánto pesa el futuro)")
+    parser.add_argument("--gamma", type=float, default=None, help="paciencia (cuánto pesa el futuro; 0.999 si es nueva)")
+    parser.add_argument("--gae-lambda", type=float, default=None,
+                        help="hasta dónde une una acción con lo que pasa después (0.98 si es nueva)")
+    parser.add_argument("--premio-almas", type=float, default=None,
+                        help="premio con potencial por almas guardadas (0 = sin él; prueba 2)")
+    parser.add_argument("--copias-cada", type=int, default=4_000_000,
+                        help="guardar una copia del modelo cada N decisiones (0 = ninguna)")
     parser.add_argument("--curiosidad", type=float, default=None,
                         help="peso del premio por situaciones nuevas (0 = sin curiosidad; prueba 0.02)")
     parser.add_argument("--almas-inicio", type=int, default=None,
@@ -163,13 +215,17 @@ def main(argumentos=None):
     horas = elegir(args.horas, "horas", 2.0)
     coef = elegir(args.curiosidad, "curiosidad", 0.0)
     almas_inicio = elegir(args.almas_inicio, "almas_inicio", 0)
+    gamma = elegir(args.gamma, "gamma", 0.999)
+    gae_lambda = elegir(args.gae_lambda, "gae_lambda", 0.98)
+    premio_almas = elegir(args.premio_almas, "premio_almas", 0.0)
     with open(ruta_datos, "w", encoding="utf-8") as f:
-        json.dump({"horas": horas, "gamma": args.gamma, "entornos": args.entornos,
-                   "curiosidad": coef, "almas_inicio": almas_inicio, "semilla": args.semilla}, f)
+        json.dump({"horas": horas, "gamma": gamma, "gae_lambda": gae_lambda, "entornos": args.entornos,
+                   "curiosidad": coef, "almas_inicio": almas_inicio, "premio_almas": premio_almas,
+                   "semilla": args.semilla}, f)
 
     # La red es pequeña: con un hilo va más rápida y deja los núcleos para las partidas
     torch.set_num_threads(1 if args.entornos < 4 else 4)
-    fabricas = [partial(crear_entorno, horas, almas_inicio)] * args.entornos
+    fabricas = [partial(crear_entorno, horas, almas_inicio, premio_almas, gamma)] * args.entornos
     entornos = SubprocVecEnv(fabricas) if args.entornos > 1 else DummyVecEnv(fabricas)
     curiosidad = None
     if coef > 0:
@@ -178,13 +234,14 @@ def main(argumentos=None):
             curiosidad.cargar(os.path.join(carpeta, "curiosidad.pt"))
     try:
         if args.seguir:
-            modelo = MaskablePPO.load(ruta_modelo, env=entornos, device="cpu")
+            modelo = MaskablePPO.load(ruta_modelo, env=entornos, device="cpu",
+                                      custom_objects={"gamma": gamma, "gae_lambda": gae_lambda})
         else:
             modelo = MaskablePPO(
-                "MlpPolicy", entornos, gamma=args.gamma, gae_lambda=0.98, n_steps=1024,
+                "MlpPolicy", entornos, gamma=gamma, gae_lambda=gae_lambda, n_steps=1024,
                 batch_size=min(512, 1024 * args.entornos), n_epochs=4, ent_coef=0.01,
                 policy_kwargs=dict(net_arch=[128, 128]), seed=args.semilla, device="cpu", verbose=0)
-        apuntes = DiarioDePartidas(carpeta, curiosidad)
+        apuntes = DiarioDePartidas(carpeta, curiosidad, copias_cada=args.copias_cada)
         try:
             modelo.learn(args.pasos, callback=apuntes, reset_num_timesteps=not args.seguir)
         except KeyboardInterrupt:

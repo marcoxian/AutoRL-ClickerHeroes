@@ -45,7 +45,8 @@ En vivo: ESC para y guarda; P pausa.
 - `src/simulator/`: simulador numérico sin pantalla (`datos.py` números, `juego.py` motor, `entorno.py` Gymnasium,
   `reglas.py` jugador de reglas fijas, `entrenar.py` MaskablePPO de `sb3-contrib`, `diario.py` diario legible de una partida,
   `curiosidad.py` premio por situaciones nuevas (RND), `experimento.py` varias variantes y semillas con tabla final).
-  Cada prueba se guarda en `logs/simulador/<nombre>/`.
+  Cada prueba se guarda en `logs/simulador/<nombre>/` (con copias del modelo cada 4 millones de decisiones en `copias/`).
+  Opciones de premio: `--premio-almas` (premio con potencial por almas; el `gamma` del entorno debe ser el de la IA).
   Sirve para que la IA descubra estrategias; premia solo el récord de zona. Números sacados de la wiki (sin habilidades, ancients ni gilds; dudas en el plan).
   Plan y estado: `PLAN_SIMULADOR.md`. Las páginas de la wiki guardadas van en `scratch/wiki/` (no se sube).
 - Archivos `snake_*`: fase 1 del proyecto, aparte.
