@@ -19,6 +19,7 @@ def nombre_accion(accion: int) -> str:
         entorno.LUCHAR_LARGO: "lucha 30 s",
         entorno.ALTERNAR_AVANCE: "cambia el avance",
         entorno.ASCENDER: "ASCIENDE",
+        entorno.LUCHAR_MUY_LARGO: "lucha 5 min",
     }[accion]
 
 

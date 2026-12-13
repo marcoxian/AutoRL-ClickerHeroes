@@ -72,30 +72,15 @@ class JugadorDeReglas:
             for i in range(entorno.N):
                 precio = j.coste(i, cantidad)
                 # Solo se ahorra para cosas que no queden demasiado lejos
-                if precio > max(j.oro * 10, datos.HEROES[1].coste_base):
+                if precio > j.precio_lejano():
                     continue
-                ganancia, extra = self._ganancia(j, i, cantidad, dps)
+                ganancia, extra = j.ganancia_compra(i, cantidad, dps)
                 valor = ganancia / (precio + extra)
                 if valor > mejor_valor:
                     mejor, mejor_valor = (c * entorno.N + i, precio), valor
         if mejor and mejor[1] <= j.oro:
             return mejor[0]
         return None
-
-    @staticmethod
-    def _ganancia(j, i: int, cantidad: int, dps: float):
-        """Daño que sube la compra, contando las mejoras que desbloquea, y lo que cuestan esas mejoras."""
-        # _aplicar cambia varios multiplicadores: se guardan todos y se devuelven al acabar
-        antes = dict(vars(j), niveles=list(j.niveles), mult_propio=list(j.mult_propio))
-        j.niveles[i] += cantidad
-        extra = 0.0
-        for k, (nivel, coste, tipo, valor) in enumerate(datos.HEROES[i].mejoras):
-            if antes["niveles"][i] < nivel <= j.niveles[i] and (i, k) not in j.compradas and tipo != datos.ASCENSION:
-                extra += coste
-                j._aplicar(i, tipo, valor)
-        ganancia = j.dps_total() - dps
-        vars(j).update(antes)
-        return ganancia, extra
 
 
 def main():

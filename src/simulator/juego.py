@@ -157,6 +157,25 @@ class Juego:
         elif tipo == datos.ASCENSION:
             self.tiene_ascension = True
 
+    def ganancia_compra(self, indice: int, cantidad: int, dps: float):
+        """Daño que sube la compra, contando las mejoras que desbloquea, y lo que cuestan esas mejoras."""
+        # _aplicar cambia varios multiplicadores: se guardan todos y se devuelven al acabar
+        antes = dict(vars(self), niveles=list(self.niveles), mult_propio=list(self.mult_propio))
+        self.niveles[indice] += cantidad
+        extra = 0.0
+        for k, (nivel, coste, tipo, valor) in enumerate(datos.HEROES[indice].mejoras):
+            if (antes["niveles"][indice] < nivel <= self.niveles[indice]
+                    and (indice, k) not in self.compradas and tipo != datos.ASCENSION):
+                extra += coste
+                self._aplicar(indice, tipo, valor)
+        ganancia = self.dps_total() - dps
+        vars(self).update(antes)
+        return ganancia, extra
+
+    def precio_lejano(self) -> float:
+        """Más caro que esto no merece la pena ahorrar todavía."""
+        return max(self.oro * 10, datos.HEROES[1].coste_base)
+
     # --- Ascensión ---
 
     def almas_pendientes(self) -> int:

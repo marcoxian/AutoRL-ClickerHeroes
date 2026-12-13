@@ -119,13 +119,28 @@ class TestEntorno(unittest.TestCase):
         self.assertTrue(terminado)
         self.assertAlmostEqual(info["horas"], 60 / 3600)
 
+    def test_ve_el_dano_por_moneda_de_cada_compra(self):
+        env = entorno.ClickerSimEnv()
+        env.reset()
+        env.juego.oro = 50
+        valores = env._observar()[2 * entorno.N:5 * entorno.N]
+        self.assertEqual(valores[entorno.N], 1.0)                  # ahorrar para Cid +10 (desbloquea una mejora)
+        self.assertEqual(valores[entorno.N - 1], 0.0)              # Frostleaf queda demasiado lejos
+        self.assertEqual(sum(env.juego.niveles), 0)
+
+    def test_luchar_cinco_minutos(self):
+        env = entorno.ClickerSimEnv()
+        env.reset()
+        _, _, _, _, info = env.step(entorno.LUCHAR_MUY_LARGO)
+        self.assertAlmostEqual(info["horas"], 300 / 3600)
+
 
 class TestReglasYDiario(unittest.TestCase):
     def test_probar_una_compra_no_cambia_el_juego(self):
         j = Juego()
         j.niveles[16] = 9  # King Midas: su primera mejora da oro
         antes = (list(j.niveles), j.mult_oro, j.mult_global, list(j.mult_propio))
-        _, extra = reglas.JugadorDeReglas._ganancia(j, 16, 1, j.dps_total())
+        _, extra = j.ganancia_compra(16, 1, j.dps_total())
         self.assertGreater(extra, 0)
         self.assertEqual((j.niveles, j.mult_oro, j.mult_global, j.mult_propio), antes)
 

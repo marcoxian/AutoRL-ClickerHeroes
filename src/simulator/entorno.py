@@ -1,7 +1,8 @@
 """
 Entorno Gymnasium sobre el simulador.
 
-La IA ve números (no imagen) y decide todo. Comprar, ascender y cambiar el avance no gastan tiempo de juego;
+La IA ve números (no imagen) y decide todo. Para cada compra ve cuánto daño da por moneda (comparado con la
+mejor compra: 1 es la mejor), el mismo dato que usa el jugador de reglas. Comprar, ascender y cambiar el avance no gastan tiempo de juego;
 solo las acciones de luchar. El episodio acaba al agotar las horas de juego.
 
 Premio: +1 por cada zona nueva por encima del récord. Nada más.
@@ -26,6 +27,8 @@ LUCHAR_CORTO = COMPRAR_MEJORAS + 1
 LUCHAR_LARGO = COMPRAR_MEJORAS + 2
 ALTERNAR_AVANCE = COMPRAR_MEJORAS + 3
 ASCENDER = COMPRAR_MEJORAS + 4
+LUCHAR_MUY_LARGO = COMPRAR_MEJORAS + 5
+SEGUNDOS_DE_LUCHA = {LUCHAR_CORTO: 1.0, LUCHAR_LARGO: 30.0, LUCHAR_MUY_LARGO: 300.0}
 
 
 class ClickerSimEnv(gym.Env):
@@ -35,8 +38,8 @@ class ClickerSimEnv(gym.Env):
         self.almas_inicio = 0
         self.segundos_limite = horas_de_juego * 3600
         self.max_decisiones = max_decisiones
-        self.action_space = spaces.Discrete(ASCENDER + 1)
-        self.observation_space = spaces.Box(-np.inf, np.inf, shape=(2 * N + 13,), dtype=np.float32)
+        self.action_space = spaces.Discrete(LUCHAR_MUY_LARGO + 1)
+        self.observation_space = spaces.Box(-np.inf, np.inf, shape=(5 * N + 13,), dtype=np.float32)
         self.juego = Juego()
         self.decisiones = 0
 
@@ -70,10 +73,8 @@ class ClickerSimEnv(gym.Env):
             j.comprar(action % N, CANTIDADES[action // N])
         elif action == COMPRAR_MEJORAS:
             j.comprar_mejoras()
-        elif action == LUCHAR_CORTO:
-            j.luchar(min(1.0, self.segundos_limite - j.segundos))
-        elif action == LUCHAR_LARGO:
-            j.luchar(min(30.0, self.segundos_limite - j.segundos))
+        elif action in SEGUNDOS_DE_LUCHA:
+            j.luchar(min(SEGUNDOS_DE_LUCHA[action], self.segundos_limite - j.segundos))
         elif action == ALTERNAR_AVANCE:
             j.alternar_avance()
         elif action == ASCENDER:
@@ -109,7 +110,21 @@ class ClickerSimEnv(gym.Env):
             log(j.almas_pendientes()) / 10,
             1.0 - j.segundos / self.segundos_limite,
         ]
-        return np.array(heroes + precios + resto, dtype=np.float32)
+        return np.array(heroes + precios + self._dano_por_moneda() + resto, dtype=np.float32)
+
+    def _dano_por_moneda(self) -> list:
+        """Un valor de 0 a 1 por cada acción de compra, en el mismo orden que las acciones."""
+        j = self.juego
+        dps, lejano = j.dps_total(), j.precio_lejano()
+        valores = [0.0] * COMPRAR_MEJORAS
+        for c, cantidad in enumerate(CANTIDADES):
+            for i in range(N):
+                precio = j.coste(i, cantidad)
+                if precio <= lejano:
+                    ganancia, extra = j.ganancia_compra(i, cantidad, dps)
+                    valores[c * N + i] = ganancia / (precio + extra)
+        mejor = max(valores)
+        return [v / mejor for v in valores] if mejor > 0 else valores
 
     def _info(self) -> dict:
         j = self.juego
