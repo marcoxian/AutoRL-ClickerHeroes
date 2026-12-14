@@ -159,6 +159,36 @@ class TestEntorno(unittest.TestCase):
         _, _, _, _, info = env.step(entorno.LUCHAR_MUY_LARGO)
         self.assertAlmostEqual(info["horas"], 300 / 3600)
 
+    def test_descuento_por_tiempo_de_juego(self):
+        env = entorno.ClickerSimEnv(vida_media_horas=1.0)
+        env.reset()
+        _, _, _, _, corto = env.step(entorno.LUCHAR_LARGO)
+        _, _, _, _, largo = env.step(entorno.LUCHAR_MUY_LARGO)
+        _, _, _, _, avance = env.step(entorno.ALTERNAR_AVANCE)   # no gasta tiempo: cuenta 1 segundo
+        self.assertAlmostEqual(corto["gamma"], 0.5 ** (30 / 3600))
+        self.assertAlmostEqual(math.log(largo["gamma"]), 10 * math.log(corto["gamma"]))
+        self.assertAlmostEqual(avance["gamma"], 0.5 ** (1 / 3600))
+        # Sin vida media, el gamma es el de siempre
+        env = entorno.ClickerSimEnv(gamma=0.99)
+        env.reset()
+        self.assertEqual(env.step(entorno.LUCHAR_MUY_LARGO)[4]["gamma"], 0.99)
+
+    def test_partidas_desde_fotos_de_las_reglas(self):
+        fotos = entorno.fotos_de_reglas(2.0)
+        self.assertEqual([f.segundos // 1800 for f in fotos], [1, 2, 3])
+        self.assertIs(entorno.fotos_de_reglas(2.0), fotos)        # se calcula una sola vez
+        env = entorno.ClickerSimEnv(horas_de_juego=2.0, desde_reglas=True)
+        inicios = [round(env.reset(seed=s)[1]["desde_reglas"], 1) for s in range(40)]
+        self.assertTrue(0 < inicios.count(0.0) < 40)
+        self.assertTrue(set(inicios) <= {0.0, 0.5, 1.0, 1.5}, set(inicios))
+        env.reset(seed=next(s for s, h in enumerate(inicios) if h > 0))
+        self.assertIsNot(env.juego, fotos[0])
+        self.assertGreater(env.juego.segundos, 0)
+        segundos_foto = [f.segundos for f in fotos]
+        for _ in range(5):
+            env.step(entorno.LUCHAR_MUY_LARGO)
+        self.assertEqual([f.segundos for f in fotos], segundos_foto)   # jugar no estropea las fotos
+
 
 class TestReglasYDiario(unittest.TestCase):
     def test_no_ahorran_para_siempre(self):
@@ -230,6 +260,37 @@ class TestCuriosidad(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("sb3_contrib"), "falta sb3-contrib")
+class TestDescuento(unittest.TestCase):
+    def _buffer(self, gamma):
+        import numpy as np
+        from gymnasium import spaces
+        from src.simulator.descuento import BufferConTiempo
+        buffer = BufferConTiempo(4, spaces.Box(-1, 1, (1,)), spaces.Discrete(2), device="cpu",
+                                 gamma=gamma, gae_lambda=0.9, n_envs=2)
+        buffer.rewards[:] = np.arange(8).reshape(4, 2)
+        buffer.values[:] = 0.5
+        buffer.episode_starts[:] = [[1, 1], [0, 0], [0, 1], [0, 0]]
+        return buffer
+
+    def test_con_gamma_fijo_da_lo_mismo_que_sb3(self):
+        import numpy as np
+        import torch
+        from sb3_contrib.common.maskable.buffers import MaskableRolloutBuffer
+        nuevo = self._buffer(0.9)
+        viejo = self._buffer(0.9)
+        MaskableRolloutBuffer.compute_returns_and_advantage(viejo, torch.ones(2), np.array([0, 1]))
+        nuevo.compute_returns_and_advantage(torch.ones(2), np.array([0, 1]))
+        np.testing.assert_allclose(nuevo.advantages, viejo.advantages)
+
+    def test_usa_el_gamma_de_cada_paso(self):
+        import numpy as np
+        import torch
+        buffer = self._buffer(0.9)
+        buffer.gammas[2, 0] = 0.0        # el paso 2 no mira al futuro
+        buffer.compute_returns_and_advantage(torch.ones(2), np.array([0, 0]))
+        self.assertAlmostEqual(buffer.advantages[2, 0], buffer.rewards[2, 0] - 0.5)
+
+
 class TestEntrenamiento(unittest.TestCase):
     def test_entrena_y_guarda_modelo_y_diarios(self):
         from src.simulator import entrenar
@@ -277,7 +338,23 @@ class TestEntrenamiento(unittest.TestCase):
                 f.write("pasos,record,ascensiones,almas,horas\n10,95,0,0,24.0\n")
             entrenar._preparar_csv(ruta)
             with open(ruta, encoding="utf-8") as f:
-                self.assertEqual(f.read().split(), [",".join(entrenar.COLUMNAS), "10,95,0,0,24.0,0"])
+                self.assertEqual(f.read().split(), [",".join(entrenar.COLUMNAS), "10,95,0,0,24.0,0,0"])
+
+    def test_tiempo_y_desde_reglas_se_guardan_y_se_siguen(self):
+        import json
+        from src.simulator import entrenar
+        from src.simulator.descuento import BufferConTiempo, gamma_por_segundo
+        with tempfile.TemporaryDirectory() as carpeta:
+            base = ["--nombre", "x", "--pasos", "1024", "--entornos", "2", "--carpeta", carpeta,
+                    "--copias-cada", "0"]
+            entrenar.main(base + ["--horas", "1", "--vida-media", "30", "--desde-reglas"])
+            entrenar.main(base + ["--seguir"])
+            with open(os.path.join(carpeta, "x", "config.json"), encoding="utf-8") as f:
+                config = json.load(f)
+            self.assertEqual((config["vida_media"], config["desde_reglas"]), (30.0, True))
+            modelo = entrenar.MaskablePPO.load(os.path.join(carpeta, "x", "modelo.zip"), device="cpu")
+            self.assertAlmostEqual(modelo.gamma, gamma_por_segundo(30))
+            self.assertIs(modelo.rollout_buffer_class, BufferConTiempo)
 
 
 @unittest.skipUnless(importlib.util.find_spec("sb3_contrib"), "falta sb3-contrib")

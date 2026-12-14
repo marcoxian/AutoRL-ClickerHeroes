@@ -44,9 +44,12 @@ En vivo: ESC para y guarda; P pausa.
 - `src/models/cnn_feature_extractor.py`: red convolucional para imágenes 84×84.
 - `src/simulator/`: simulador numérico sin pantalla (`datos.py` números, `juego.py` motor, `entorno.py` Gymnasium,
   `reglas.py` jugador de reglas fijas, `entrenar.py` MaskablePPO de `sb3-contrib`, `diario.py` diario legible de una partida,
-  `curiosidad.py` premio por situaciones nuevas (RND), `experimento.py` varias variantes y semillas con tabla final).
+  `curiosidad.py` premio por situaciones nuevas (RND), `descuento.py` descuento por tiempo, `experimento.py` varias variantes y semillas con tabla final).
   Cada prueba se guarda en `logs/simulador/<nombre>/` (con copias del modelo cada 4 millones de decisiones en `copias/`).
   Opciones de premio: `--premio-almas` (premio con potencial por almas; el `gamma` del entorno debe ser el de la IA).
+  `--vida-media` (horas): descuento por tiempo de juego en vez de por decisión (`descuento.py`: buffer de
+  MaskablePPO con un `gamma` por paso). `--desde-reglas`: la mitad de las partidas empiezan desde fotos de una
+  partida de las reglas (las notas solo cuentan las que empiezan de cero).
   Sirve para que la IA descubra estrategias; premia solo el récord de zona. Números sacados de la wiki (sin habilidades, ancients ni gilds; dudas en el plan).
   Plan y estado: `PLAN_SIMULADOR.md`. Las páginas de la wiki guardadas van en `scratch/wiki/` (no se sube).
 - Archivos `snake_*`: fase 1 del proyecto, aparte.

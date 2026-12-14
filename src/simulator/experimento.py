@@ -12,6 +12,9 @@ Variantes:
     potencial   + premio con potencial por las almas guardadas (pista inmediata al ascender)
     lambda      gae_lambda 0,995: une cada acción con lo que pasa mucho después
     pot_lambda  potencial y lambda a la vez
+    tiempo      descuento por tiempo de juego (vida media de 30 horas) en vez de por decisión
+    desde_reglas  la mitad de las partidas empiezan desde una foto de una partida de las reglas
+    tiempo_reglas  las dos a la vez
 
 Cada agente guarda copias de su modelo durante el entrenamiento; el resumen dice también cuál jugó mejor.
 
@@ -36,6 +39,9 @@ VARIANTES = {
     "potencial": ["--premio-almas", "2"],
     "lambda": ["--gae-lambda", "0.995"],
     "pot_lambda": ["--premio-almas", "2", "--gae-lambda", "0.995"],
+    "tiempo": ["--vida-media", "30"],
+    "desde_reglas": ["--desde-reglas"],
+    "tiempo_reglas": ["--vida-media", "30", "--desde-reglas"],
 }
 
 

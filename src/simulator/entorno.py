@@ -14,7 +14,18 @@ principio, así que no cambia cuál es la mejor forma de jugar: la IA no puede e
 
 `almas_inicio`: si es mayor que 0, la mitad de las partidas empiezan con entre 1 y ese número de almas,
 para que la IA vea cuánto ayudan las almas aunque aún no sepa ascender.
+
+`vida_media_horas`: si es mayor que 0, el descuento va por tiempo de juego y no por decisión ("semi-MDP"):
+cada paso descuenta gamma = 0,5 elevado a (segundos de juego del paso / vida media). Así luchar 5 minutos
+cuesta 10 veces más que 30 segundos y llegar antes vale más. Cada paso cuenta al menos 1 segundo, para que
+comprar o cambiar el avance no salgan gratis. El gamma de cada paso va en `info["gamma"]` (lo usa entrenar.py).
+
+`desde_reglas`: si es True, la mitad de las partidas empiezan desde una foto de una partida del jugador de
+reglas (una cada media hora de juego, con sus almas, ascensiones y horas ya gastadas). La IA no copia lo que
+hacen las reglas: solo ve situaciones a las que aún no llega sola. `info["desde_reglas"]` dice la hora de la foto
+(0 = partida desde cero).
 """
+import copy
 import math
 from typing import Optional
 
@@ -35,12 +46,43 @@ ALTERNAR_AVANCE = COMPRAR_MEJORAS + 3
 ASCENDER = COMPRAR_MEJORAS + 4
 LUCHAR_MUY_LARGO = COMPRAR_MEJORAS + 5
 SEGUNDOS_DE_LUCHA = {LUCHAR_CORTO: 1.0, LUCHAR_LARGO: 30.0, LUCHAR_MUY_LARGO: 300.0}
+SEGUNDOS_MINIMOS_DESCUENTO = 1.0
+FOTOS_CADA_SEGUNDOS = 1800
+
+_fotos_guardadas = {}
+
+
+def fotos_de_reglas(horas_de_juego: float) -> list:
+    """Fotos (copias del juego) de una partida del jugador de reglas, una cada media hora.
+
+    Ni la del principio ni las de la última media hora. El juego no tiene azar, así que se calcula una vez por
+    proceso y duración (tarda unos 30 s para 72 horas).
+    """
+    if horas_de_juego not in _fotos_guardadas:
+        from src.simulator.reglas import JugadorDeReglas   # aquí: reglas importa este módulo
+        env = ClickerSimEnv(horas_de_juego=horas_de_juego)
+        env.reset()
+        jugador = JugadorDeReglas()
+        fotos, proxima = [], FOTOS_CADA_SEGUNDOS
+        limite = env.segundos_limite - FOTOS_CADA_SEGUNDOS
+        terminado = cortado = False
+        while not (terminado or cortado) and proxima <= limite:
+            _, _, terminado, cortado, _ = env.step(jugador(env))
+            if env.juego.segundos >= proxima:
+                fotos.append(copy.deepcopy(env.juego))
+                proxima += FOTOS_CADA_SEGUNDOS
+        _fotos_guardadas[horas_de_juego] = fotos
+    return _fotos_guardadas[horas_de_juego]
 
 
 class ClickerSimEnv(gym.Env):
     def __init__(self, horas_de_juego: float = 24.0, max_decisiones: int = 50_000, almas_inicio: int = 0,
-                 premio_almas: float = 0.0, gamma: float = 1.0):
+                 premio_almas: float = 0.0, gamma: float = 1.0, vida_media_horas: float = 0.0,
+                 desde_reglas: bool = False):
         super().__init__()
+        self.vida_media_segundos = vida_media_horas * 3600
+        self.desde_reglas = desde_reglas
+        self.hora_inicio = 0.0
         self.premio_almas = premio_almas
         self.gamma = gamma   # debe ser el mismo que usa la IA, o el premio extra sí cambiaría la mejor estrategia
         self.almas_inicio_max = almas_inicio
@@ -57,7 +99,13 @@ class ClickerSimEnv(gym.Env):
         self.juego = Juego()
         self.decisiones = 0
         self.almas_inicio = 0
-        if self.almas_inicio_max > 0 and self.np_random.random() < 0.5:
+        self.hora_inicio = 0.0
+        if self.desde_reglas and self.np_random.random() < 0.5:
+            fotos = fotos_de_reglas(self.segundos_limite / 3600)
+            if fotos:
+                self.juego = copy.deepcopy(fotos[int(self.np_random.integers(len(fotos)))])
+                self.hora_inicio = self.juego.segundos / 3600
+        elif self.almas_inicio_max > 0 and self.np_random.random() < 0.5:
             self.almas_inicio = int(self.np_random.integers(1, self.almas_inicio_max + 1))
             self.juego.almas = self.almas_inicio
         return self._observar(), self._info()
@@ -78,6 +126,7 @@ class ClickerSimEnv(gym.Env):
         j = self.juego
         record_antes = j.record
         potencial_antes = self._potencial()
+        segundos_antes = j.segundos
         action = int(action)
         if 0 <= action < COMPRAR_MEJORAS:
             j.comprar(action % N, CANTIDADES[action // N])
@@ -96,10 +145,16 @@ class ClickerSimEnv(gym.Env):
         premio = float(j.record - record_antes)
         terminado = j.segundos >= self.segundos_limite - 1e-6
         cortado = not terminado and self.decisiones >= self.max_decisiones
+        gamma = self.gamma
+        if self.vida_media_segundos > 0:
+            segundos = max(j.segundos - segundos_antes, SEGUNDOS_MINIMOS_DESCUENTO)
+            gamma = 0.5 ** (segundos / self.vida_media_segundos)
         if self.premio_almas:
             # Al cortar por decisiones la IA estima el futuro, así que ahí el potencial no se pone a 0
-            premio += self.gamma * (0.0 if terminado else self._potencial()) - potencial_antes
-        return self._observar(), premio, terminado, cortado, self._info()
+            premio += gamma * (0.0 if terminado else self._potencial()) - potencial_antes
+        info = self._info()
+        info["gamma"] = gamma
+        return self._observar(), premio, terminado, cortado, info
 
     def _potencial(self) -> float:
         return self.premio_almas * math.log1p(self.juego.almas)
@@ -151,4 +206,5 @@ class ClickerSimEnv(gym.Env):
             "ascensiones": j.ascensiones,
             "horas": j.segundos / 3600,
             "almas_inicio": self.almas_inicio,
+            "desde_reglas": self.hora_inicio,
         }

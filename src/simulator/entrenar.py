@@ -6,6 +6,8 @@ Entrena la IA en el simulador con MaskablePPO y la compara con el jugador de reg
     py -3.13 -m src.simulator.entrenar --nombre curiosa --horas 24 --curiosidad 0.02
     py -3.13 -m src.simulator.entrenar --nombre con_almas --horas 24 --almas-inicio 60
     py -3.13 -m src.simulator.entrenar --nombre potencial --horas 72 --premio-almas 2 --gae-lambda 0.995
+    py -3.13 -m src.simulator.entrenar --nombre tiempo --horas 72 --vida-media 30
+    py -3.13 -m src.simulator.entrenar --nombre desde_reglas --horas 72 --desde-reglas
 
 Todo queda en logs/simulador/<nombre>/:
     modelo.zip       la IA entrenada
@@ -29,25 +31,28 @@ from functools import partial
 
 import torch
 from sb3_contrib import MaskablePPO
-from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.callbacks import BaseCallback, CallbackList
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.utils import set_random_seed
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
 from src.simulator import diario, entorno
+from src.simulator.descuento import ApuntarDescuento, BufferConTiempo, gamma_por_segundo
 from src.simulator.curiosidad import Curiosidad
 from src.simulator.reglas import JugadorDeReglas
 
-COLUMNAS = ["pasos", "record", "ascensiones", "almas", "horas", "almas_inicio"]
+COLUMNAS = ["pasos", "record", "ascensiones", "almas", "horas", "almas_inicio", "desde_reglas"]
 
 
-def crear_entorno(horas: float, almas_inicio: int = 0, premio_almas: float = 0.0, gamma: float = 1.0):
+def crear_entorno(horas: float, almas_inicio: int = 0, premio_almas: float = 0.0, gamma: float = 1.0,
+                  vida_media: float = 0.0, desde_reglas: bool = False):
     return Monitor(entorno.ClickerSimEnv(horas_de_juego=horas, almas_inicio=almas_inicio,
-                                         premio_almas=premio_almas, gamma=gamma))
+                                         premio_almas=premio_almas, gamma=gamma,
+                                         vida_media_horas=vida_media, desde_reglas=desde_reglas))
 
 
 def _preparar_csv(ruta: str):
-    """Crea el CSV, o añade la columna almas_inicio a uno antiguo."""
+    """Crea el CSV, o añade las columnas que le falten a uno antiguo (con 0)."""
     if not os.path.exists(ruta):
         with open(ruta, "w", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow(COLUMNAS)
@@ -56,7 +61,7 @@ def _preparar_csv(ruta: str):
         filas = list(csv.reader(f))
     if filas and filas[0] != COLUMNAS:
         with open(ruta, "w", newline="", encoding="utf-8") as f:
-            csv.writer(f).writerows([COLUMNAS] + [fila + ["0"] for fila in filas[1:]])
+            csv.writer(f).writerows([COLUMNAS] + [fila + ["0"] * (len(COLUMNAS) - len(fila)) for fila in filas[1:]])
 
 
 def guardar_modelo(modelo, ruta: str):
@@ -83,7 +88,7 @@ class DiarioDePartidas(BaseCallback):
         self.curiosidad = curiosidad
         self.cada_vueltas = cada_vueltas
         self.vueltas = 0
-        self.records = []        # solo las partidas que empiezan sin almas: son las que se comparan
+        self.records = []        # solo las partidas que empiezan de cero: son las que se comparan
         self.ascensiones = []
 
     def guardar(self):
@@ -104,8 +109,9 @@ class DiarioDePartidas(BaseCallback):
                 escritor = csv.writer(f)
                 for info in terminadas:
                     escritor.writerow([self.num_timesteps, info["record"], info["ascensiones"],
-                                       info["almas"], round(info["horas"], 3), info.get("almas_inicio", 0)])
-                    if not info.get("almas_inicio", 0):
+                                       info["almas"], round(info["horas"], 3), info.get("almas_inicio", 0),
+                                       round(info.get("desde_reglas", 0), 1)])
+                    if not info.get("almas_inicio", 0) and not info.get("desde_reglas", 0):
                         self.records.append(info["record"])
                         self.ascensiones.append(info["ascensiones"])
         if self.proxima_copia is not None and self.num_timesteps >= self.proxima_copia:
@@ -203,6 +209,11 @@ def main(argumentos=None):
                         help="peso del premio por situaciones nuevas (0 = sin curiosidad; prueba 0.02)")
     parser.add_argument("--almas-inicio", type=int, default=None,
                         help="la mitad de las partidas empiezan con 1 a N almas (0 = nunca)")
+    parser.add_argument("--vida-media", type=float, default=None,
+                        help="descuento por tiempo de juego: horas en que el futuro pesa la mitad "
+                             "(0 = descuento por decisión con --gamma; prueba 30)")
+    parser.add_argument("--desde-reglas", action="store_true", default=None,
+                        help="la mitad de las partidas empiezan desde una foto de una partida de las reglas")
     parser.add_argument("--seguir", action="store_true", help="continuar el modelo guardado")
     parser.add_argument("--semilla", type=int, default=0)
     parser.add_argument("--carpeta", default=os.path.join("logs", "simulador"))
@@ -228,14 +239,20 @@ def main(argumentos=None):
     gamma = elegir(args.gamma, "gamma", 0.999)
     gae_lambda = elegir(args.gae_lambda, "gae_lambda", 0.98)
     premio_almas = elegir(args.premio_almas, "premio_almas", 0.0)
+    vida_media = elegir(args.vida_media, "vida_media", 0.0)
+    desde_reglas = elegir(args.desde_reglas, "desde_reglas", False)
     with open(ruta_datos, "w", encoding="utf-8") as f:
         json.dump({"horas": horas, "gamma": gamma, "gae_lambda": gae_lambda, "entornos": args.entornos,
                    "curiosidad": coef, "almas_inicio": almas_inicio, "premio_almas": premio_almas,
-                   "semilla": args.semilla}, f)
+                   "vida_media": vida_media, "desde_reglas": desde_reglas, "semilla": args.semilla}, f)
+    # Con descuento por tiempo, cada paso trae su gamma; el del modelo es el de 1 segundo (ver descuento.py)
+    gamma_modelo = gamma_por_segundo(vida_media) if vida_media > 0 else gamma
+    extra = dict(rollout_buffer_class=BufferConTiempo) if vida_media > 0 else {}
 
     # La red es pequeña: con un hilo va más rápida y deja los núcleos para las partidas
     torch.set_num_threads(1 if args.entornos < 4 else 4)
-    fabricas = [partial(crear_entorno, horas, almas_inicio, premio_almas, gamma)] * args.entornos
+    fabricas = [partial(crear_entorno, horas, almas_inicio, premio_almas, gamma, vida_media,
+                        desde_reglas)] * args.entornos
     entornos = SubprocVecEnv(fabricas) if args.entornos > 1 else DummyVecEnv(fabricas)
     curiosidad = None
     if coef > 0:
@@ -245,15 +262,16 @@ def main(argumentos=None):
     try:
         if args.seguir:
             modelo = MaskablePPO.load(ruta_modelo, env=entornos, device="cpu",
-                                      custom_objects={"gamma": gamma, "gae_lambda": gae_lambda})
+                                      custom_objects={"gamma": gamma_modelo, "gae_lambda": gae_lambda, **extra})
         else:
             modelo = MaskablePPO(
-                "MlpPolicy", entornos, gamma=gamma, gae_lambda=gae_lambda, n_steps=1024,
+                "MlpPolicy", entornos, gamma=gamma_modelo, gae_lambda=gae_lambda, n_steps=1024,
                 batch_size=min(512, 1024 * args.entornos), n_epochs=4, ent_coef=0.01,
-                policy_kwargs=dict(net_arch=[128, 128]), seed=args.semilla, device="cpu", verbose=0)
+                policy_kwargs=dict(net_arch=[128, 128]), seed=args.semilla, device="cpu", verbose=0, **extra)
         apuntes = DiarioDePartidas(carpeta, curiosidad, copias_cada=args.copias_cada)
         try:
-            modelo.learn(args.pasos, callback=apuntes, reset_num_timesteps=not args.seguir)
+            modelo.learn(args.pasos, callback=CallbackList([ApuntarDescuento(), apuntes]),
+                         reset_num_timesteps=not args.seguir)
         except KeyboardInterrupt:
             print("Parado a mano: se guarda lo aprendido.")
         apuntes.guardar()

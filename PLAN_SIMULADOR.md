@@ -22,7 +22,9 @@ Se hace al lado del bot que mira la pantalla, sin borrarlo.
 | 4. Añadir curiosidad y comparar con y sin ella, con varios agentes | Hecho (`exp1`); ninguna variante supera a las reglas; diarios leídos | Opus, `high` |
 | 4b. Darle el dato "daño por moneda" y una acción "luchar 5 minutos"; repetir la variante base | Hecho (`exp2`): media 147,5, sin ascender; diarios leídos | - |
 | 4c. Arreglar las reglas y probar partidas de 72 h (`exp3`) | Hecho: 161, sin ascender; diarios leídos | - |
-| 4d. Ayudar a que aprenda a ascender (`exp4`) | Pendiente | Opus, `medium` para programar; Sonnet, `medium` para lanzar |
+| 4d. Ayudar a que aprenda a ascender (`exp4`) | Hecho: 158-166, no cambia nada | - |
+| 5a. Descuento por tiempo y partidas desde las reglas (`exp5`) | Hecho `desde_reglas`: 167 y 188; desde fotos de 36 h llega a 250 | - |
+| 5a bis. `tiempo_reglas` (`exp6`) | Pendiente | Sonnet, `medium` para lanzar |
 | 5. Comprobar las ideas en el juego real | Pendiente | Opus, `high` |
 
 ## Resultados
@@ -294,6 +296,130 @@ Comparar con 2 semillas, 72 h, 40 millones, contra `exp3` base y `exp4` (161-166
 
 Antes de lanzar `exp5`: comprobar el descuento por tiempo con las reglas de la prueba 2 (que lucha 5 minutos
 cueste más que 30 s) y con un entrenamiento corto de 1 a 2 millones de decisiones. (Sonnet, `medium`.)
+
+## Paso 5a: descuento por tiempo y partidas desde las reglas (2026-12-14)
+
+Programado (falta probarlo con un entrenamiento corto):
+- `entorno.py`, opción `vida_media_horas`: cada paso descuenta 0,5 elevado a (segundos de juego / vida media),
+  con un mínimo de 1 segundo. El `gamma` de cada paso va en `info["gamma"]`; el premio con potencial también lo usa.
+  Vida media elegida: **30 horas**. Sale de lo de ahora: la IA usa unos 81 s de juego por decisión (unas 3.200
+  decisiones en 72 h) y `gamma` 0,9995 pesa la mitad a las 1.386 decisiones: 1.386 × 81 s ≈ 31 horas.
+- `descuento.py`: `BufferConTiempo` (calcula las ventajas con el `gamma` de cada paso) y `ApuntarDescuento`
+  (callback que copia `info["gamma"]` al buffer). El `gamma` del modelo pasa a ser el de 1 segundo: solo se usa
+  al cortar una partida por número de decisiones (raro), con un error muy pequeño.
+- `entorno.py`, opción `desde_reglas`: la mitad de las partidas empiezan desde una foto de la partida de las
+  reglas (una cada media hora, sin la del principio ni las de la última media hora; en 72 h son 143 fotos). Se
+  calcula una vez por proceso (unos 30 s). `info["desde_reglas"]` = hora de la foto; `partidas.csv` tiene esa
+  columna y las notas solo cuentan las partidas desde cero.
+- `entrenar.py`: `--vida-media 30` y `--desde-reglas` (se guardan en `config.json` y se respetan al `--seguir`).
+  `experimento.py`: variantes `tiempo`, `desde_reglas` y `tiempo_reglas`.
+- Pruebas nuevas en `tests/test_simulator.py` (33 pasan). Comprobado que en un entrenamiento el buffer recibe
+  pasos de 1, 30 y 300 segundos.
+
+**Pendiente antes de `exp5`** (Sonnet, `medium`): entrenar 1-2 millones de decisiones con cada variante y mirar
+que el récord medio sube como en `exp3`/`exp4` al principio, y que con `tiempo` se usa menos "lucha 5 min"
+(contar acciones en `diario_ia.txt`). Por ejemplo:
+`py -3.13 -m src.simulator.entrenar --nombre prueba_tiempo --horas 72 --pasos 2000000 --entornos 8 --vida-media 30`
+y lo mismo con `--nombre prueba_reglas --desde-reglas`.
+
+Luego `exp5`: `py -3.13 -m src.simulator.experimento --nombre exp5 --variantes tiempo desde_reglas --semillas 2
+--a-la-vez 4 --horas 72 --pasos 40000000`.
+
+### Pruebas cortas (2026-12-14, 2 millones de decisiones, 72 h, 1 agente cada una)
+
+| Prueba | Récord final (5 partidas) | Ascensiones | "lucha 5 min" en el diario |
+|---|---|---|---|
+| `prueba_tiempo_2m` | 147 (140 a 155) | 1 a 3 | 836 |
+| `prueba_reglas` | 163 (160 a 165) | casi 0 | 852 |
+| `exp3`/`exp4` | 153 a 160 (a los 2 millones, entrenando) | | 841 a 862 (al final) |
+
+- **`desde_reglas` va bien**: el récord sube más que antes. Las partidas que empiezan desde las reglas ascienden
+  casi siempre (mejor, 255); las que empiezan de cero casi no.
+- **`tiempo` no hizo lo esperado**: sigue luchando 5 minutos casi todo el rato. Asciende más tiempo que las otras,
+  pero el récord baja de 155 a 147 entre 0,75 y 2 millones. Posibles causas (sin comprobar): con vida media de
+  30 h, llegar 1-2 h antes apenas vale un 3 %; y `gae_lambda` sigue siendo por decisión.
+- `prueba_tiempo` (sin `_2m`) se paró a las 95.000 decisiones: no sirve.
+- Las pruebas cortas usaron `gamma` 0,999; `experimento.py` usa 0,9995 (no afecta a `tiempo`).
+
+**`exp5`, primera parte** (lanzado el 2026-12-14, unas 5 horas): solo `desde_reglas`, `--semillas 2 --a-la-vez 2
+--horas 72 --pasos 40000000`. Termina cuando exista `logs/simulador/exp5/resumen.md`. `tiempo` queda por decidir
+(Opus, `medium`); se puede añadir después con el mismo `--nombre exp5`.
+
+Terminó el 2026-12-14 hacia las 22:15 (`exp5/resumen.md`; reglas 215, `exp3`/`exp4` 158 a 166 de media):
+
+| Agente | Récord medio (5 partidas) | Ascensiones | Mejor copia |
+|---|---|---|---|
+| desde_reglas_s0 | 167 | 0,2 | 171 (20 M) |
+| desde_reglas_s1 | 188 (180 a 195) | 1 a 4 | 189 (32 M) |
+
+El agente 1 es el primero que encadena ascensiones y las mantiene (unas 2 de media desde los 20 M); el agente 0
+se queda casi como antes.
+
+### Resultado de `exp5` (leído el 2026-12-14)
+
+**Partidas desde cero** (`partidas.csv`, por tramos de millones de decisiones):
+
+| Agente, decisiones | Partidas que ascienden | Ascensiones de media | Récord medio | Récord si asciende 2+ veces |
+|---|---|---|---|---|
+| desde_reglas_s0, 0-4 M | 29 % | 0,5 | 157 | 144 |
+| desde_reglas_s0, 36-40 M | 37 % | 0,5 | 168 | 177 |
+| desde_reglas_s1, 0-4 M | 24 % | 0,4 | 159 | 144 |
+| desde_reglas_s1, 16-24 M | 73-78 % | 1,1-1,2 | 178-180 | 186-188 |
+| desde_reglas_s1, 32-40 M | 89 % | 1,3 | 183 | 188-190 |
+| `exp4` lambda_s1, 36-40 M | 4 % | 0,0 | 166 | |
+
+- **Primera vez que no lo olvida**: en `exp3`/`exp4` las ascensiones bajaban hasta casi 0; aquí el agente 1 sube
+  al 89 % y se queda. El agente 0 sube y baja (77 % a los 20-24 M, 6 % a los 28-32 M). Mucha diferencia entre
+  semillas: 2 agentes son pocos para sacar conclusiones finas.
+- **Sus vueltas son lentas** (diario del agente 1): asciende a las 12:38 con 9 almas (igual que las reglas), pero
+  luego cada vuelta le cuesta de 8 a 11 horas y gana 7-12 almas. A las 40 h tiene 36 almas; las reglas, a las
+  24 h ya tienen 43. Sigue luchando 5 minutos casi siempre (761 de 848 luchas).
+
+**Partidas desde fotos de las reglas** (32-40 M; récord final de la partida, que sigue la de las reglas):
+
+| Hora de la foto | Almas de la foto | Agente 0 | Agente 1 | Ascensiones que añade la IA | Reglas |
+|---|---|---|---|---|---|
+| 0-12 | 0-9 | 174 | 184 | 0,4-0,8 | 215 |
+| 12-24 | 9-43 | 205 | 211 | 0,2-0,3 | 215 |
+| 24-36 | 43-83 | 236 | 243 | 0,1 | 215 |
+| 36-48 | 83-101 | 243 | 250 | 0 | 215 |
+| 48-60 | 101-123 | 237 | 244 | 0 | 215 |
+| 60-72 | 123-159 | 221 | 223 | 0 | 215 |
+
+- **Descubrimiento: con unas 80-100 almas, la IA juega la vuelta larga mucho mejor que las reglas.** Comprobado
+  aparte con el modelo final del agente 1 desde la foto de las 36 h (récord 170, 83 almas, 7 ascensiones), 3
+  partidas: **250, 255 y 250**; las reglas desde esa misma foto, 215 (ascienden 4 veces más). La IA ya no asciende:
+  sube a todos los héroes por encima del nivel 1000 (Cid hasta 460-490) y pasa la zona 215 a las 47-48 h.
+- **No es que "dejar de ascender" baste**: las reglas que dejan de ascender a partir de una hora o de un número
+  de almas se quedan en 160-190 (con corte a las 36 h, 175; las reglas ascienden 2 veces más hasta las 54 h para
+  llegar a 215). Lo que gana es la forma de comprar de la IA (todos los héroes a la vez, muy alto), no el corte.
+- **Lo que le falta es el principio**: desde cero o desde fotos de antes de las 12 h no hace las vueltas rápidas
+  de las reglas (6-7 ascensiones en 30 h) y se queda en 174-184. Juntando lo mejor de cada uno (las reglas hasta
+  unas 36-48 h y la IA después) saldría unas 250.
+- **Cuidado**: subir a todos los héroes por encima de 1000 depende de que el simulador tenga bien los
+  multiplicadores por nivel de todos los héroes. Es lo primero que habría que comprobar en el juego real (paso 5).
+- Scripts de un solo uso (no están en el proyecto): análisis por tramos, comparación con la foto de cada partida,
+  reglas con corte y la IA jugando desde una foto.
+
+### Siguiente (propuesta, `exp6`)
+
+El hueco está en las primeras 24-36 horas: vueltas rápidas, con luchas de 30 s, justo cuando hace falta ir
+deprisa para pasar el récord viejo. Con el descuento por decisión, luchar 5 minutos sale "barato" y en una vuelta
+nueva no hay premio hasta pasar el récord, así que lo más lento le cuesta poco. Eso es lo que corrige `tiempo`.
+
+1. **`exp6` = `tiempo_reglas`** (descuento por tiempo de juego + partidas desde las reglas), 4 semillas, 72 h,
+   40 millones, 4 a la vez (unas 5-6 horas). Ya está programado. Qué hacer con `tiempo`: **no repetirlo solo**
+   (la prueba corta salió peor y no ve situaciones con almas), sino junto a `desde_reglas`, que ya enseña lo que
+   valen las almas. La prueba corta de 2 millones no basta para descartarlo: en `exp5` las ascensiones solo
+   aparecieron a los 16-20 millones. Mirar: ascensiones antes de las 24 h, horas por vuelta y cuántas luchas son
+   de 5 minutos. Comparar con `exp5` (167 y 188).
+   `py -3.13 -m src.simulator.experimento --nombre exp6 --variantes tiempo_reglas --semillas 4 --a-la-vez 4
+   --horas 72 --pasos 40000000` (Sonnet, `medium`, para lanzarlo).
+2. **Si no basta, imitación** (paso 5b): empezar copiando a las reglas (aprender sus acciones en sus partidas,
+   con algo de azar para ver más situaciones) y seguir con refuerzo y `desde_reglas`. Así empezaría con las vueltas
+   rápidas y solo tendría que aprender a dejar de ascender y a subir todos los héroes, que ya sabe hacer.
+   (Opus, `medium`, para programarlo.)
+3. Aparte, comprobar en el juego real la idea de las vueltas largas (paso 5) antes de creerla. (Opus, `high`.)
 
 ## Dudas por comprobar en el juego
 
