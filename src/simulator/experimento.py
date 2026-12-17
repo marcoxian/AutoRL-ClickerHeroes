@@ -15,6 +15,8 @@ Variantes:
     tiempo      descuento por tiempo de juego (vida media de 30 horas) en vez de por decisión
     desde_reglas  la mitad de las partidas empiezan desde una foto de una partida de las reglas
     tiempo_reglas  las dos a la vez
+    imitacion   empieza copiando al jugador de reglas y sigue con refuerzo y desde_reglas
+                (los ejemplos de las reglas se recogen una vez, antes de lanzar los agentes)
 
 Cada agente guarda copias de su modelo durante el entrenamiento; el resumen dice también cuál jugó mejor.
 
@@ -42,6 +44,7 @@ VARIANTES = {
     "tiempo": ["--vida-media", "30"],
     "desde_reglas": ["--desde-reglas"],
     "tiempo_reglas": ["--vida-media", "30", "--desde-reglas"],
+    "imitacion": ["--imitar", "--desde-reglas"],
 }
 
 
@@ -116,6 +119,11 @@ def main(argumentos=None):
                      "--entornos", str(args.entornos), "--semilla", str(semilla),
                      "--copias-cada", str(args.copias_cada)] + VARIANTES[variante]
             pendientes.append((agente, orden))
+
+    if any("--imitar" in orden for _, orden in pendientes):
+        # Una vez para todos: si cada agente los recogiera a la vez, se pisarían
+        from src.simulator import imitacion
+        imitacion.preparar(imitacion.ruta_ejemplos(carpeta, args.horas), args.horas)
 
     en_marcha = []
     inicio = time.time()

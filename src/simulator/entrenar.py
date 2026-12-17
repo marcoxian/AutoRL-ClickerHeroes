@@ -8,6 +8,7 @@ Entrena la IA en el simulador con MaskablePPO y la compara con el jugador de reg
     py -3.13 -m src.simulator.entrenar --nombre potencial --horas 72 --premio-almas 2 --gae-lambda 0.995
     py -3.13 -m src.simulator.entrenar --nombre tiempo --horas 72 --vida-media 30
     py -3.13 -m src.simulator.entrenar --nombre desde_reglas --horas 72 --desde-reglas
+    py -3.13 -m src.simulator.entrenar --nombre imitacion --horas 72 --imitar --desde-reglas
 
 Todo queda en logs/simulador/<nombre>/:
     modelo.zip       la IA entrenada
@@ -18,6 +19,10 @@ Todo queda en logs/simulador/<nombre>/:
     copias/          el modelo cada --copias-cada decisiones (modelo_<decisiones>.zip)
     copias.csv       cómo juega cada copia (mismas partidas que la comparación final)
     resultado.json   la comparación final en números (la lee experimento.py)
+    imitacion.json   con --imitar: cómo jugaba la copia de las reglas antes del refuerzo
+
+Con --imitar, el modelo nuevo empieza copiando a las reglas (imitacion.py). Los ejemplos se guardan en
+<carpeta>/ejemplos_<horas>h.npz y se reutilizan (en un experimento, los comparten todos los agentes).
 
 Ctrl+C para antes de tiempo y guarda igual.
 """
@@ -36,7 +41,7 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.utils import set_random_seed
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
-from src.simulator import diario, entorno
+from src.simulator import diario, entorno, imitacion
 from src.simulator.descuento import ApuntarDescuento, BufferConTiempo, gamma_por_segundo
 from src.simulator.curiosidad import Curiosidad
 from src.simulator.reglas import JugadorDeReglas
@@ -192,6 +197,20 @@ def comparar(modelo, carpeta: str, horas: float, partidas: int = 5):
     print(f"Diarios en {carpeta}")
 
 
+def copiar_reglas(modelo, carpeta: str, carpeta_ejemplos: str, horas: float, partidas: int, semilla: int):
+    """Copia a las reglas, guarda el modelo y apunta cómo juega la copia sola (imitacion.json)."""
+    ejemplos = imitacion.preparar(imitacion.ruta_ejemplos(carpeta_ejemplos, horas), horas, partidas)
+    medida = imitacion.copiar(modelo, ejemplos, semilla=semilla)
+    guardar_modelo(modelo, os.path.join(carpeta, "modelo.zip"))
+    resultados = jugar_partidas(modelo, horas, 3)
+    records = [info["record"] for info, _ in resultados]
+    ascensiones = [info["ascensiones"] for info, _ in resultados]
+    with open(os.path.join(carpeta, "imitacion.json"), "w", encoding="utf-8") as f:
+        json.dump({**medida, "records": records, "ascensiones": ascensiones,
+                   "records_reglas_con_azar": [int(r) for r in ejemplos["records"]]}, f)
+    print(f"La copia sola: récords {records}, ascensiones {ascensiones}", flush=True)
+
+
 def main(argumentos=None):
     parser = argparse.ArgumentParser(description="Entrenar la IA en el simulador.")
     parser.add_argument("--nombre", default="prueba", help="carpeta de esta prueba dentro de logs/simulador")
@@ -214,6 +233,9 @@ def main(argumentos=None):
                              "(0 = descuento por decisión con --gamma; prueba 30)")
     parser.add_argument("--desde-reglas", action="store_true", default=None,
                         help="la mitad de las partidas empiezan desde una foto de una partida de las reglas")
+    parser.add_argument("--imitar", action="store_true",
+                        help="antes del refuerzo, copiar al jugador de reglas (solo con un modelo nuevo)")
+    parser.add_argument("--partidas-imitar", type=int, default=8, help="partidas de las reglas para copiar")
     parser.add_argument("--seguir", action="store_true", help="continuar el modelo guardado")
     parser.add_argument("--semilla", type=int, default=0)
     parser.add_argument("--carpeta", default=os.path.join("logs", "simulador"))
@@ -241,10 +263,14 @@ def main(argumentos=None):
     premio_almas = elegir(args.premio_almas, "premio_almas", 0.0)
     vida_media = elegir(args.vida_media, "vida_media", 0.0)
     desde_reglas = elegir(args.desde_reglas, "desde_reglas", False)
+    imitar = guardado.get("imitar", False) if args.seguir else args.imitar
+    if args.imitar and args.seguir:
+        print("--imitar solo vale con un modelo nuevo: se sigue con el guardado sin copiar.")
     with open(ruta_datos, "w", encoding="utf-8") as f:
         json.dump({"horas": horas, "gamma": gamma, "gae_lambda": gae_lambda, "entornos": args.entornos,
                    "curiosidad": coef, "almas_inicio": almas_inicio, "premio_almas": premio_almas,
-                   "vida_media": vida_media, "desde_reglas": desde_reglas, "semilla": args.semilla}, f)
+                   "vida_media": vida_media, "desde_reglas": desde_reglas, "imitar": imitar,
+                   "semilla": args.semilla}, f)
     # Con descuento por tiempo, cada paso trae su gamma; el del modelo es el de 1 segundo (ver descuento.py)
     gamma_modelo = gamma_por_segundo(vida_media) if vida_media > 0 else gamma
     extra = dict(rollout_buffer_class=BufferConTiempo) if vida_media > 0 else {}
@@ -268,6 +294,8 @@ def main(argumentos=None):
                 "MlpPolicy", entornos, gamma=gamma_modelo, gae_lambda=gae_lambda, n_steps=1024,
                 batch_size=min(512, 1024 * args.entornos), n_epochs=4, ent_coef=0.01,
                 policy_kwargs=dict(net_arch=[128, 128]), seed=args.semilla, device="cpu", verbose=0, **extra)
+            if imitar:
+                copiar_reglas(modelo, carpeta, args.carpeta, horas, args.partidas_imitar, args.semilla)
         apuntes = DiarioDePartidas(carpeta, curiosidad, copias_cada=args.copias_cada)
         try:
             modelo.learn(args.pasos, callback=CallbackList([ApuntarDescuento(), apuntes]),

@@ -76,7 +76,7 @@ def fotos_de_reglas(horas_de_juego: float) -> list:
 
 
 class ClickerSimEnv(gym.Env):
-    def __init__(self, horas_de_juego: float = 24.0, max_decisiones: int = 50_000, almas_inicio: int = 0,
+    def __init__(self, horas_de_juego: float = 24.0, max_decisiones: int = 100_000, almas_inicio: int = 0,
                  premio_almas: float = 0.0, gamma: float = 1.0, vida_media_horas: float = 0.0,
                  desde_reglas: bool = False):
         super().__init__()

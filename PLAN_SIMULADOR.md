@@ -492,6 +492,68 @@ reglas hacen bien. En vez de esperar a que lo descubra, que empiece copiando:
 
 Modelo y esfuerzo: programarlo, Opus `medium`; lanzar `exp7`, Sonnet `medium`; leer el resultado, Opus `high`.
 
+## Paso 5b: imitación (2026-12-17)
+
+Programado:
+- `imitacion.py`: `recoger` juega partidas de `JugadorDeReglas` en `ClickerSimEnv` y guarda en cada paso la
+  observación, la máscara, la acción y el premio. Un 10 % de las acciones son al azar (sin ascender ni luchar 5
+  minutos: una sola de esas estropea la partida) y no se copian. `copiar` entrena la red de `MaskablePPO`
+  (actor: elegir la acción de las reglas; crítico: predecir los premios futuros que de verdad sacaron las reglas,
+  con el `gamma` de la IA), 20 épocas.
+- `entrenar.py --imitar`: el modelo nuevo copia primero y luego sigue con refuerzo. Los ejemplos van a
+  `<carpeta>/ejemplos_<horas>h.npz` y se reutilizan; `imitacion.json` dice cómo juega la copia sola (3 partidas).
+  Con `--pasos 0` solo copia y evalúa. `experimento.py`: variante `imitacion` (= `--imitar --desde-reglas`;
+  los ejemplos se recogen una vez antes de lanzar los agentes).
+- `entorno.py`: `max_decisiones` sube de 50.000 a 100.000. Las reglas usan unas 44.000 decisiones en 72 h y la
+  copia algo parecido; con 50.000 se habrían cortado partidas.
+- 4 pruebas nuevas en `tests/test_simulator.py` (37 pasan).
+
+**La copia sola** (`logs/simulador/imitacion/`, 8 partidas de las reglas con azar, 283.000 pasos, unos 4 min):
+- Las reglas con un 10 % de azar llegan a 210-235 (sin azar, 215).
+- 20 épocas: acierta el 63 % de las acciones. Casi todos los fallos son otra compra parecida (por ejemplo +10 en
+  vez de +1 del mismo héroe), que importa poco. Las luchas las acierta en un 85-90 %.
+- **Jugando con azar (como en el refuerzo), récord medio 210 (185 a 240), unas 9 ascensiones.** Reglas, 215;
+  el mejor agente de `exp5` desde cero, 188. Con 5 épocas, 187 y unas 30 ascensiones.
+- No copia cuándo ascender (0 % de aciertos): las reglas ascienden tras 60 minutos sin avanzar, y la IA no ve
+  ese tiempo. Asciende por azar a un ritmo parecido. Por eso, **sin azar (eligiendo siempre lo más probable)
+  nunca asciende y se queda en la zona 80**. Mejora posible: añadir a la observación el tiempo desde el último
+  avance (cambia la forma de la observación: los modelos viejos dejarían de cargar).
+
+**Prueba corta de refuerzo** (`prueba_refuerzo`: `--imitar --desde-reglas`, `gamma` 0,9995, 8 entornos, 2
+millones de decisiones, unos 25 min): **olvida lo copiado enseguida.**
+
+| Decisiones | Récord medio desde cero (últimas 100) | Ascensiones |
+|---|---|---|
+| copia sola | 217 (195 a 240) | 3 a 7 |
+| 0,25 M | 192 | 2,7 |
+| 1 M | 170 | 0,8 |
+| 1,5-2 M | 160-163 | 0 a 0,1 |
+
+Copias: 168 a los 0,5 M, 163 a los 2 M (0 ascensiones). Las partidas desde las fotos de las reglas sí siguen
+ascendiendo (215-245 al principio).
+
+- **Causa probable: el horizonte del descuento es muy corto para la forma de jugar de las reglas.** La copia
+  usa unas 35.000 decisiones en 72 h (unos 7 s de juego por decisión). Con `gamma` 0,9995 por decisión, el futuro
+  pesa la mitad a las 1.386 decisiones: unas 2-3 horas de juego. Una ascensión tarda más que eso en dar premio,
+  así que el crítico la ve como una pérdida y el refuerzo la quita. Con las luchas de 5 minutos de `exp5` cada
+  decisión valía unos 80 s y el horizonte era de unas 30 horas. Encaja con que deje de ascender y con que las
+  partidas usen cada vez menos decisiones (más partidas por tanda).
+- Remedios posibles (sin probar), del más sencillo al más complicado:
+  1. `gamma` más alto, para que el horizonte vuelva a ser de unas 30 horas: unas 15.000 decisiones, `gamma`
+     ≈ 0,99995. Con la imitación el crítico ya empieza bien, así que el ruido de un `gamma` tan alto pesa menos.
+  2. `lr` más bajo (por ejemplo 1e-4) o menos épocas de PPO, para que cambie más despacio.
+  3. Seguir copiando durante el refuerzo: sumar a la pérdida de PPO un poco de la pérdida de la copia, que baja
+     poco a poco.
+- Probar 1 (y si no basta, 1 con 2) con pruebas cortas de 2 millones, mirando que el récord desde cero no baje de
+  unos 200 y que siga ascendiendo. Solo después, `exp7`.
+
+### Siguiente (propuesta)
+
+1. Añadir `--lr` a `entrenar.py` y probar el remedio 1 (`--gamma 0.99995`) y el 1 con 2, 2 millones cada uno
+   (Opus, `medium` para programar; Sonnet, `medium` para lanzar y leer las tablas).
+2. Si alguno mantiene unos 200 y las ascensiones: `exp7` = `imitacion` contra `desde_reglas`, 2 semillas, 72 h,
+   40 M (Sonnet, `medium`). Leer el resultado: Opus, `high`.
+
 ## Dudas por comprobar en el juego
 
 - **Oro a partir de la zona 75**: el extra (x1,025 por zona, hasta x3) solo cuadra con la wiki; no está medido.

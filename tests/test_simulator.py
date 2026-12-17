@@ -357,6 +357,54 @@ class TestEntrenamiento(unittest.TestCase):
             self.assertIs(modelo.rollout_buffer_class, BufferConTiempo)
 
 
+class TestImitacion(unittest.TestCase):
+    def test_recoge_ejemplos_validos_y_azar_sin_copiar(self):
+        from src.simulator import imitacion
+        e = imitacion.recoger(0.5, partidas=2, azar=0.2, procesos=1)
+        n = len(e["acciones"])
+        self.assertEqual({len(e[k]) for k in ("obs", "mascaras", "premios", "copiar", "partida")}, {n})
+        self.assertEqual(set(e["partida"]), {0, 1})
+        self.assertTrue(e["mascaras"][range(n), e["acciones"]].all())        # nunca una acción prohibida
+        self.assertTrue(0.7 < e["copiar"].mean() < 0.9, e["copiar"].mean())
+        al_azar = e["acciones"][~e["copiar"]]
+        self.assertFalse(set(al_azar) & set(imitacion.NO_AL_AZAR))
+        self.assertEqual(e["records"].tolist(), [1 + sum(e["premios"][e["partida"] == p]) for p in (0, 1)])
+
+    def test_retornos_no_mezclan_partidas(self):
+        from src.simulator import imitacion
+        r = imitacion.retornos([1, 0, 2, 5, 1], [0, 0, 0, 1, 1], 0.5)
+        self.assertEqual(r.tolist(), [1.5, 1.0, 2.0, 5.5, 1.0])
+
+    def test_la_copia_aprende_las_acciones_de_las_reglas(self):
+        from src.simulator import entrenar, imitacion
+        e = imitacion.recoger(0.5, partidas=2, azar=0.1, procesos=1)
+        env = entorno.ClickerSimEnv(horas_de_juego=0.5)
+        modelo = entrenar.MaskablePPO("MlpPolicy", env, gamma=0.999, policy_kwargs=dict(net_arch=[128, 128]),
+                                      seed=0, device="cpu")
+        idx = e["copiar"]
+        antes = imitacion.medir(modelo.policy, *(entrenar.torch.as_tensor(x[idx]) for x in (
+            e["obs"], e["acciones"], e["mascaras"],
+            imitacion.retornos(e["premios"], e["partida"], 0.999))))
+        despues = imitacion.copiar(modelo, e, epocas=8)
+        self.assertGreater(despues["aciertos"], 0.5)
+        self.assertGreater(despues["aciertos"], antes["aciertos"] + 0.2)
+        self.assertLess(despues["error_critico"], antes["error_critico"])
+
+    def test_entrenar_con_imitar_guarda_ejemplos_y_la_copia(self):
+        import json
+        from src.simulator import entrenar
+        with tempfile.TemporaryDirectory() as carpeta:
+            base = ["--nombre", "x", "--pasos", "512", "--entornos", "1", "--carpeta", carpeta,
+                    "--copias-cada", "0"]
+            entrenar.main(base + ["--horas", "0.05", "--imitar", "--partidas-imitar", "2"])
+            self.assertTrue(os.path.exists(os.path.join(carpeta, "ejemplos_0.05h.npz")))
+            with open(os.path.join(carpeta, "x", "imitacion.json"), encoding="utf-8") as f:
+                self.assertEqual(len(json.load(f)["records"]), 3)
+            entrenar.main(base + ["--seguir"])
+            with open(os.path.join(carpeta, "x", "config.json"), encoding="utf-8") as f:
+                self.assertTrue(json.load(f)["imitar"])
+
+
 @unittest.skipUnless(importlib.util.find_spec("sb3_contrib"), "falta sb3-contrib")
 class TestExperimento(unittest.TestCase):
     def test_entrena_agentes_y_hace_el_resumen(self):
