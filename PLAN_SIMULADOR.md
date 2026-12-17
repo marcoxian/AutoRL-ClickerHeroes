@@ -24,7 +24,8 @@ Se hace al lado del bot que mira la pantalla, sin borrarlo.
 | 4c. Arreglar las reglas y probar partidas de 72 h (`exp3`) | Hecho: 161, sin ascender; diarios leídos | - |
 | 4d. Ayudar a que aprenda a ascender (`exp4`) | Hecho: 158-166, no cambia nada | - |
 | 5a. Descuento por tiempo y partidas desde las reglas (`exp5`) | Hecho `desde_reglas`: 167 y 188; desde fotos de 36 h llega a 250 | - |
-| 5a bis. `tiempo_reglas` (`exp6`) | Pendiente | Sonnet, `medium` para lanzar |
+| 5a bis. `tiempo_reglas` (`exp6`) | Hecho el 2026-12-17 (se cortó a los ~20 M por un apagón y se retomó con `logs/simulador/exp6/seguir.py`): 144 de media, peor que `exp5`; leído. El descuento por tiempo se descarta | - |
+| 5b. Imitación de las reglas y después refuerzo con `desde_reglas` | Pendiente | Opus, `medium` para programarlo |
 | 5. Comprobar las ideas en el juego real | Pendiente | Opus, `high` |
 
 ## Resultados
@@ -420,6 +421,76 @@ nueva no hay premio hasta pasar el récord, así que lo más lento le cuesta poc
    rápidas y solo tendría que aprender a dejar de ascender y a subir todos los héroes, que ya sabe hacer.
    (Opus, `medium`, para programarlo.)
 3. Aparte, comprobar en el juego real la idea de las vueltas largas (paso 5) antes de creerla. (Opus, `high`.)
+
+### Resultado de `exp6` (leído el 2026-12-17)
+
+`tiempo_reglas`, 4 semillas, 72 h, 40 M. Récord medio 144 (agentes 159, 138, 148, 131); `exp5` `desde_reglas`,
+167 y 188; reglas, 215. **Sale peor en todo**: desde cero y desde las fotos de las reglas.
+
+**Partidas desde cero** (`partidas.csv`, por tramos de millones de decisiones):
+
+| Agente | Partidas que ascienden | Ascensiones de media | Récord medio | Récord si asciende 2+ veces |
+|---|---|---|---|---|
+| s0, 0-4 M | 93 % | 2,4 | 145 | 142 |
+| s0, 32-36 M | 51 % | 0,7 | 164 | 166 |
+| s1, 36-40 M | 43 % | 0,8 | 152 | 151 |
+| s2, 36-40 M | 54 % | 0,9 | 158 | 160 |
+| s3, 36-40 M | 72 % | 1,5 | 153 | 154 |
+| `exp5` s1, 36-40 M | 89 % | 1,3 | 183 | 188 |
+
+- **Asciende mucho desde el principio y mal**: al 0-4 M ya asciende el 52-93 % de las partidas (en `exp5`, el
+  24-29 %), pero ascender no le sube el récord (la columna "2+" sale igual o más baja que la media). Con los
+  millones asciende menos y mejora un poco, sin pasar de 155-164.
+- **Ve 4 veces menos partidas**: cada partida tiene ahora unas 25.000 decisiones (37.000 el agente 2); en `exp5`,
+  unas 3.200-5.600. En 40 M cada agente jugó unas 1.500 partidas desde cero; en `exp5`, unas 6.500. Además
+  `gae_lambda` 0,98 por decisión ahora abarca unos 8 minutos de juego (antes, una hora).
+
+**Diarios** (una partida desde cero con el modelo final):
+
+| | Zona a las 4 h | 8 h | 12 h | 1.ª ascensión | Ascensiones antes de 24 h | Horas por vuelta | Luchas de 5 min (número, % del tiempo) |
+|---|---|---|---|---|---|---|---|
+| Reglas | 74 | 139 | 139 | 8:00 (zona 140) | 4 | 3-5 | 0 |
+| `exp5` s1 | 59 | 80 | 124 | 12:38 (zona 140) | 2 | 8-11 | 761 de 848 (casi todo) |
+| `exp6` s0 | 59 | 79 | 94 | 33:50 (zona 140) | 0 | (1 sola) | 569 de 5.892 (66 %) |
+| `exp6` s1 | 59 | 64 | 79 | 23:47 (zona 110, 6 almas) | 1 | 14-18 | 685 de 4.258 (79 %) |
+| `exp6` s2 | 59 | 69 | 79 | 20:16 (zona 100, 4 almas) | 1 | 10-17 | 272 de 7.186 (32 %) |
+| `exp6` s3 | 44 | 59 | 69 | 50:45 (zona 140) | 0 | 11 | 383 de 6.471 (44 %) |
+
+- **El descuento por tiempo sí cambió las luchas**: ahora hace muchas de 30 s y de 1 s. Pero las de 5 minutos
+  siguen ocupando del 32 % al 79 % del tiempo.
+- **Se atasca en las zonas 59-80** (entre las 4 y las 12 h; las reglas pasan por ahí en 2-3 horas). Entre las
+  4 y las 6 h (agente 0) compra solo unos 700 niveles, casi todos de uno en uno y repartidos entre 18 héroes que
+  ya tiene, y apenas mejoras (5 veces). Las reglas, en esas 2 horas, compran unos 1.500 niveles, abren héroes
+  nuevos (Amenhotep, Ma Zhu, Athena, Beastlord, Aphrodite) y compran mejoras 26 veces. **Causa probable**: con
+  luchas cortas tiene oro a menudo y lo gasta enseguida en +1 de héroes viejos, así que nunca ahorra para el
+  héroe nuevo. Con luchas de 5 minutos (`exp5`) el oro se juntaba solo.
+- **Por eso asciende tarde y con pocas almas**: llega a la zona 100-140 a las 20-50 h, cuando las reglas ya
+  llevan 4-8 ascensiones. Sus vueltas duran 10-18 horas.
+- **Desde las fotos también juega peor** (32-40 M, récord según la hora de la foto): con fotos de 36-48 h, 215-239
+  (`exp5`, 243-250). El mejor agente (s0) se acerca a `exp5` s0; los otros, no.
+
+Conclusión: el descuento por tiempo no ayuda; complica el aprendizaje (más decisiones por partida, menos
+partidas) y la IA no descubre sola cómo ahorrar para abrir héroes. Lo mejor sigue siendo `desde_reglas` con el
+descuento por decisión (`exp5`). Script de un solo uso para los tramos y las horas (no está en el proyecto).
+
+### Siguiente (propuesta, paso 5b: imitación)
+
+Lo que le falta a la IA es el principio de la partida (vueltas rápidas, abrir héroes nuevos), justo lo que las
+reglas hacen bien. En vez de esperar a que lo descubra, que empiece copiando:
+
+1. **Recoger ejemplos**: jugar partidas con `JugadorDeReglas` en `ClickerSimEnv` (las reglas ya devuelven una
+   acción del entorno) y guardar la observación, la máscara y la acción. Con algo de azar (por ejemplo, un 10 %
+   de acciones al azar, sin guardar esas) para que vea situaciones fuera del camino de las reglas.
+2. **Copiar**: entrenar la red de `MaskablePPO` para que elija la acción de las reglas (aprendizaje supervisado).
+   Comprobar que la copia sola llega cerca de la zona 215 en 72 h. Si no llega, no seguir.
+3. **Refuerzo**: seguir con `MaskablePPO` y `desde_reglas`, descuento por decisión (como `exp5`). Riesgo
+   conocido: al principio del refuerzo se olvida lo copiado. Remedios sencillos: `lr` más bajo al principio o
+   empezar el crítico entrenado con las partidas de las reglas.
+4. `exp7`: comparar `imitacion` con `desde_reglas` (2 semillas cada una, 72 h, 40 M). Mirar si mantiene las
+   vueltas rápidas de las reglas y si después de las 36 h deja de ascender y sube todos los héroes, como desde las
+   fotos en `exp5`. La meta es pasar de 215.
+
+Modelo y esfuerzo: programarlo, Opus `medium`; lanzar `exp7`, Sonnet `medium`; leer el resultado, Opus `high`.
 
 ## Dudas por comprobar en el juego
 
